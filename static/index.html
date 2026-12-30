@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#18594c">
+  <title>章衡 · 公文研究工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/mark.svg">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <button class="shade" data-act="close-nav" aria-label="收起菜单" tabindex="-1"></button>
+  <aside id="sidebar" aria-label="工作台导航">
+    <div class="brand">
+      <img src="/mark.svg" alt="" width="36" height="36"><strong>章衡</strong><span id="version"></span>
+      <button class="icon mobile end" data-act="close-nav" aria-label="收起菜单" data-icon="close"></button>
+    </div>
+    <nav>
+      <button class="solid" data-act="new" data-icon="plus">新建对话</button>
+      <button data-act="docs" data-icon="books">文件库 <span class="end" id="doc-count"></span></button>
+      <button data-tool="open" data-mode="browse" data-icon="book">原文研读</button>
+      <button data-tool="open" data-mode="compare" data-icon="panel">条款对照</button>
+      <button data-tool="open" data-mode="notes" data-icon="bookmark">证据笔记<span class="end" id="noteCount"></span></button>
+      <button data-tool="open" data-mode="mem" data-icon="memory">会话记忆</button>
+    </nav>
+    <h2>最近会话</h2>
+    <label id="sessionFilter" data-icon="search" hidden><input type="search" id="sessionQuery" autocomplete="off" placeholder="查找会话标题" aria-label="查找会话标题" maxlength="100"></label>
+    <div id="sessions"></div>
+    <footer>
+      <div class="connection"><i id="lamp"></i><span id="model">正在连接…</span></div>
+    </footer>
+  </aside>
+  <main>
+    <header>
+      <button class="icon" data-act="nav" aria-label="切换菜单" aria-controls="sidebar" aria-expanded="true" data-icon="panel"></button>
+      <h1 id="view-name">文档问答</h1>
+      <span class="end" id="version-warning">请核对原文及版本</span>
+      <span class="temp" data-icon="clock" id="storage">读取中</span>
+      <button class="icon" data-act="refresh" aria-label="刷新会话和文件库" title="刷新会话和文件库" data-icon="refresh"></button>
+    </header>
+    <p id="error" role="alert" hidden></p>
+    <section id="studio" aria-label="研究工具" tabindex="-1" hidden></section>
+    <div class="page" tabindex="-1" id="content">
+      <div id="hero" class="wrap">
+        <img src="/hall.svg" alt="" width="268" height="150">
+        <p id="scope" data-icon="books">正在读取文件库…</p>
+        <h2>今天想查哪份文件？</h2>
+        <p id="getting-started">输入文件名查看概览和目录。</p>
+      </div>
+      <div id="conversation" class="wrap" aria-label="对话记录" hidden></div>
+      <div id="dock" class="wrap">
+        <form id="ask" autocomplete="off">
+          <div id="memory" hidden></div>
+          <textarea id="question" rows="3" placeholder="输入文件名或条号…" aria-label="输入问题" aria-describedby="public-warning version-warning" maxlength="600" required disabled></textarea>
+          <div class="tools">
+            <button type="button" data-act="docs" data-icon="file">选择文件</button>
+            <button type="button" data-act="timeline" data-icon="memory" aria-haspopup="dialog"
+              aria-controls="timeline" title="查找之前的问题，选择要追问的轮次" hidden>历史<span id="turn-count"></span></button>
+            <small class="end" id="keys">Enter 发送 · Shift + Enter 换行</small>
+            <button type="submit" class="solid" id="send" data-icon="send" aria-label="发送问题" disabled>发送</button>
+          </div>
+        </form>
+        <p id="public-warning" data-icon="shield">请勿输入隐私、密钥或内部资料。</p>
+      </div>
+      <div class="wrap" id="quickStart" hidden></div>
+      <div id="hubs" class="wrap">
+          <button data-tool="open" data-mode="browse"><i data-icon="book"></i><span>原文研读<small>按目录、条号查原文</small></span></button>
+          <button data-tool="open" data-mode="compare"><i data-icon="split"></i><span>条款对照<small>并排看两条原文的差异</small></span></button>
+          <button data-tool="open" data-mode="notes"><i data-icon="bookmark"></i><span>证据笔记<small id="quickNote">收藏引文，导出 Word</small></span></button>
+        </div>
+        <div id="library" class="wrap" hidden>
+        <div class="bar">
+          <h2>文件库</h2>
+          <button data-act="back" class="end" data-icon="left" hidden>返回问答</button>
+        </div>
+        <div class="filter">
+          <label data-icon="search"><input id="search" type="search" placeholder="搜索文件名、编号或分组" aria-label="搜索文件名、编号或分组" maxlength="200" autocomplete="off"></label>
+          <select id="groups" aria-label="文件分组" hidden></select>
+        </div>
+        <div id="resultCount"></div><div id="list"></div>
+      </div>
+      <noscript>请开启 JavaScript 后刷新页面。</noscript>
+    </div>
+  </main>
+  <dialog id="timeline" aria-labelledby="timeline-title">
+    <div class="bar">
+      <h2 id="timeline-title" data-icon="memory">本次对话</h2>
+      <small id="turn-total" aria-live="polite"></small>
+      <button class="icon end" data-act="dismiss" aria-label="关闭轮次" data-icon="close" autofocus></button>
+    </div>
+    <label data-icon="search"><input type="search" id="turn-search" aria-label="查找问题、文件或轮次"
+      placeholder="查找问题、文件或轮次" maxlength="200" autocomplete="off"></label>
+    <p>点击问题查看记录。「追问」只在草稿前插入轮次。</p>
+    <div id="turn-list"></div>
+  </dialog>
+  <dialog id="reader" aria-labelledby="reader-title">
+    <div class="reader-head">
+      <div class="bar">
+        <strong data-icon="book">原文查阅</strong>
+        <button data-act="close" class="icon end" aria-label="关闭原文" data-icon="close" autofocus></button>
+      </div>
+      <h2 id="reader-title" tabindex="0"></h2>
+      <div id="provenance"></div>
+      <div class="reader-search">
+        <label data-icon="search"><input type="search" id="find" aria-label="文内查找" placeholder="查找条号、关键词或段号" maxlength="200" autocomplete="off"></label>
+        <span id="matches" aria-live="polite"></span>
+        <button class="icon" data-act="prev" aria-label="上一个片段" data-icon="up"></button>
+        <button class="icon" data-act="next" aria-label="下一个片段" data-icon="down"></button>
+      </div>
+    </div>
+    <div id="chunks" tabindex="0" aria-label="原文片段"></div>
+    <div class="reader-foot">
+      <button data-act="locate" data-icon="target">回到引文</button>
+      <button data-act="place" class="solid end" data-icon="chat">选择并提问</button>
+    </div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+<dialog id="edit64" aria-labelledby="editTitle"><form id="noteForm"><div id="editBody"></div><p id="editWarning" role="alert"></p><div class="row64"><button type="button" data-tool="abort">取消</button><button class="solid" id="save64" type="submit">保存</button></div></form></dialog>
+</body>
+</html>

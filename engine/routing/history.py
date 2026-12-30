@@ -54,6 +54,7 @@ def recall(m, n):
     return dict(
         project=c["project"],
         question=a["question"],
+        substantive=bool(a.get("model_calls") and a["status"] == "answered"),
         turn=n,
         grid=c.get("table_focus") if a["status"] == "answered" else None,
         anchored=(c.get("scope_decision") or {}).get("anchored", False),
@@ -77,6 +78,22 @@ def affirmative(q):
         if z:
             clean.append(z)
     return "，".join(clean) or q
+
+
+def prior_predicate(m, project, budget):
+    """An overview or a page turn may interrupt a task, but is not itself a task.
+
+    Only borrow an earlier user predicate across consecutive successful reads in
+    the same file. Never reuse a proposed answer, or cross a switch or reset.
+    """
+    for n in range(m.turn - 1, max(m.floor, m.turn - budget.recent - 1), -1):
+        frame = m.get(n)
+        if not frame or frame["project"] != project:
+            return None
+        item = recall(m, n)
+        if item and item["substantive"]:
+            return item
+    return None
 
 
 def trusted_history(m, p):

@@ -105,6 +105,19 @@ def remember(s, rt):
         and not QUESTION.search(scrub(text)[:-1])
     )
     action = label(task)
+    decision = task.intent_plan
+    # Resolve scope on the original turn, then route the document-local operation.
+    # Never expose a previous file, rejected article or unrelated condition to
+    # the direct reader. Preserve the original question in the event store.
+    if (
+        action == "article"
+        and decision.article
+        and decision.margin >= 0.17
+        and decision.article in q
+        and len(article_ids(q)) <= 2
+    ):
+        text = decision.article + "原文"
+        task.log("条号定位", "依据本轮最后确认的条号回查原文")
     edit = bool(
         (prev and action == "edit")
         or REVISE.search(q)
@@ -225,20 +238,6 @@ def remember(s, rt):
 
 
 def partition(s, rt):
-    # Resolve identity first. A classifier can request literal reading only for
-    # a single explicit article already matched in this file.
-    decision = rt.context.task.intent_plan
-    c = s["context"]
-    if (
-        decision.label == "article"
-        and decision.article
-        and len(c.get("articles", [])) == 1
-        and decision.article in s["effective"]
-        and decision.margin >= 0.28
-        and not c.get("is_correction")
-        and len(s["effective"]) <= 28
-    ):
-        s = dict(s, effective=decision.article + "原文")
     patch = build_plan(s, rt)
     if patch.get("status") or patch.get("direct") or len(s.get("projects", [])) != 1:
         return patch

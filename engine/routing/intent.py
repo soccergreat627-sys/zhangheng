@@ -9,9 +9,27 @@ from math import sqrt
 from unicodedata import normalize
 
 from engine.documents.articles import ART
+from engine.routing.references import ORD, PREV, TURN
 from zhangheng.search import risky
 
 EXAMPLES = {
+    "reset": (
+        "把会话记忆清掉吧",
+        "前面聊的都忘掉，重新开始",
+        "以后别带着之前的上下文",
+        "我们从头来一遍",
+        "从现在开始不参考前面的任何对话",
+        "开个全新的话题吧",
+        "先清理之前的聊天记忆",
+        "先不要用刚才的文件",
+        "取消当前选择，回到初始状态",
+        "重置一下之前的选档和问题",
+        "请把上下文恢复为空",
+        "不要继承上一次的话题和资料",
+        "清除对话历史",
+        "清空上下文",
+        "请忘记我们刚才聊的东西",
+    ),
     "overview": (
         "打开这份文件",
         "把这份文件调给我瞧瞧",
@@ -30,6 +48,18 @@ EXAMPLES = {
         "能不能给我看看这份文件的目录呀",
     ),
     "article": (
+        "这份文件第九条全文",
+        "回到之前的文件，摘一下第九条",
+        "这份文件，第九条写了什么",
+        "换回那份文件，请给我第九条",
+        "上次那本的第九条",
+        "刚才的条号错了，应为第九条",
+        "我改口，查第九条",
+        "不对，我要读第九条",
+        "条款记岔了，是第九条才对",
+        "切回原来的那本找第九条",
+        "先别看别的，直接把第九条抄给我",
+        "麻烦查第九条的具体条文",
         "第九条",
         "第九条写了啥",
         "翻到第九条给我念念",
@@ -90,6 +120,15 @@ EXAMPLES = {
         "刚才提到的那个标准呢",
     ),
     "ask": (
+        "这份文件第九条的对象",
+        "第九条要如何操作",
+        "第九条的材料要求",
+        "第九条如果达不到条件会怎么样",
+        "第九条中办理时间能调整吗",
+        "能否依据第九条继续申请",
+        "第九条例外情况",
+        "第九条和第九条有哪些差别",
+        "清空资料的条件是什么",
         "谁能申请",
         "这份文件的生效时间是什么",
         "这份文件对申请人的要求",
@@ -193,8 +232,25 @@ class IntentModel:
                 ch in stripped.replace("《》", "") for ch in "《》0123456789版稿修订废止别不"
             ):
                 project = p
-        articles = ART.findall(text)
-        article = ART.search(text)[0] if len(articles) == 1 else ""
+        # File selection is resolved separately. Collapse references to past turns
+        # before classifying the reading task, never before consulting the journal.
+        for matcher in (TURN, ORD, PREV):
+            text = matcher.sub("之前的文件", text)
+        mentions = list(ART.finditer(text))
+        article = mentions[0][0] if len(mentions) == 1 else ""
+        if len(mentions) > 1:
+            # A positive restatement can supersede a rejected article. An ordinary
+            # list/comparison must never collapse into the last mention.
+            first, last = mentions[0], mentions[-1]
+            if any(
+                x in text[: first.start()] for x in ("不是", "不要", "不看", "不对", "别查", "错")
+            ) or any(
+                x in text[first.end() : last.start()]
+                for x in ("换", "改", "而是", "才是", "错", "应为", "不对", "更正")
+            ):
+                if not any(x in text for x in ("比较", "对照", "区别", "差别", "分别")):
+                    article = last[0]
+                    text = "我改口，查" + text[last.start() :]
         text = ART.sub("第九条", text)
         scores = self.scores(text)
         first, second = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:2]
@@ -202,6 +258,35 @@ class IntentModel:
         label = self.classes[first]
         if scores[first] < (0.36 if self.dense else 0.44) or margin < 0.16:
             label = "uncertain"
+        if label == "reset":
+            # Only break the inheritance chain. History deletion is never implicit.
+            if (
+                article
+                or matched
+                or "《" in question
+                or "？" in question
+                or "?" in question
+                or len(question) > 36
+                or margin < 0.23
+                or any(
+                    negative in question
+                    for negative in (
+                        "不要清",
+                        "不清",
+                        "不要忘",
+                        "保留",
+                        "别清",
+                        "不重置",
+                        "别忘",
+                        "不删除",
+                        "不用清",
+                        "能否",
+                        "怎么",
+                        "如何",
+                    )
+                )
+            ):
+                label = "uncertain"
         if label == "article" and not article:
             label = "uncertain"
         return Decision(label, round(margin, 3), project, article)

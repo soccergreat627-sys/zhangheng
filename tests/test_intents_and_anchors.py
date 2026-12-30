@@ -6,8 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.evidence.anchors import addresses, hints
-from engine.models.reader import _answers
+from engine.evidence.anchors import bind_proposals, hints, compact_span
 from engine.routing.intent import IntentModel
 from launch import application
 from zhangheng.profile import resolve_models
@@ -57,29 +56,18 @@ def test_profile_rejects_incomplete_bundle_and_respects_overrides(tmp_path):
     assert resolve_models({"model_dir": root}, tmp_path)["reranker"] == root / "rank"
 
 
-@pytest.mark.parametrize(
-    "bad",
-    [[True, "甲"], [0, "甲"], [3, "乙"], [2, "甲"], [1, "标题"], [1, ""], ["1", "甲"], [1, 12]],
-)
+@pytest.mark.parametrize("bad", ["标题", "乙", "", None, 44, ["甲"]])
 def test_no_coordinate_escape(bad):
-    records = [({"id": 3}, "甲", "【标题】甲"), ({"id": 8}, "乙", "乙")]
-    assert not addresses([bad], records)
-    assert not addresses([[1, "甲"], bad], records)
+    rows = [({"text": "第一款 甲"}, "甲", "【标题】甲")]
+    assert not bind_proposals([bad], rows)
+    assert not bind_proposals(["甲", bad], rows)
 
 
-def test_anchor_schema_checks_types_and_preserves_shared_source():
-    rows = [({"id": 5}, "中心应在受理后15日内发证", "中心应在受理后15日内发证")]
-    obj = {"a": [[1, "中心"], [1, "15日内"]]}
-    parsed = _answers("anchor", obj, "", [])
-    assert addresses(parsed, rows) == [("中心", rows), ("15日内", rows)]
-    for malformed in (
-        {"a": [[1, 55]]},
-        {"a": [[False, "中心"]]},
-        {"a": ["中心"]},
-        {"a": [], "other": []},
-        [],
-    ):
-        assert _answers("anchor", malformed, "", []) is None
+def test_local_addresses_preserve_shared_competitors():
+    rows = [({"text": x}, x, x) for x in ["中心限15日", "单位限15日"]]
+    assert bind_proposals(["中心", "15日"], rows) == [("中心", rows[:1]), ("15日", rows)]
+    text = "首次申请5日，续期10日"
+    assert compact_span(text, 4, 6, 0, len(text)) == (4, 6)
 
 
 def test_ner_hints_cannot_inject_removed_text_or_unrelated_subjects():
@@ -122,3 +110,42 @@ def test_local_intent_does_not_call_network_or_change_submitted_text(tmp_path):
         assert item["question"] == q and "核对库存" in item["answer"]
         assert "understand" in item["nodes"] and not item["model_calls"]
         assert item["citations"][0]["project"] == title
+
+
+def test_revision_vs_comparison_and_hard_reset_boundaries():
+    model = IntentModel(None, [])
+    assert model.predict("不是第三条，而是第四条").article == "第四条"
+    assert not model.predict("第三条和第四条有哪些区别").article
+    assert model.predict("先清理之前的聊天记忆").label == "reset"
+    assert model.predict("不要清空上下文").label != "reset"
+    assert model.predict("怎么清空上下文？").label != "reset"
+
+
+def test_recover_prior_question_but_not_across_switch_or_reset():
+    from engine.routing.history import prior_predicate
+    from engine.memory.journal import DEFAULT
+
+    snap = SimpleNamespace(turn=5, floor=1)
+    cards = {2: {"project": "a"}, 3: {"project": "a"}, 4: {"project": "a"}}
+    snap.get = cards.get
+
+    def item(m, n):
+        return {"turn": n, "project": "a", "substantive": n == 2}
+
+    with patch("engine.routing.history.recall", item):
+        assert prior_predicate(snap, "a", DEFAULT)["turn"] == 2
+        snap.floor = 2
+        assert prior_predicate(snap, "a", DEFAULT) is None
+        snap.floor = 1
+        cards[3]["project"] = "b"
+        assert prior_predicate(snap, "a", DEFAULT) is None
+
+
+def test_order_hints_never_reorder_the_user_or_accept_extra_demand():
+    from engine.evidence.anchors import order_hints
+
+    q = "在哪儿申请，谁负责复核，要多少天？"
+    axes = ["谁负责复核", "要多少天"]
+    assert order_hints(q, {}, axes) == axes
+    assert order_hints(q, {}, axes[::-1]) == []
+    assert order_hints(q, {}, axes + ["多少钱"]) == []

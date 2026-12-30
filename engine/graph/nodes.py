@@ -1,3 +1,4 @@
+from engine.documents.articles import article_ids
 from engine.evidence.filtering import gather as gather_candidates
 from engine.evidence.inference import parallel, previous
 from engine.graph.followup import partition as split_question
@@ -7,7 +8,7 @@ from engine.memory.corrections import revise
 from engine.memory.scope import commit as save_evidence
 from engine.models.reader import Protocol
 from engine.routing.intent import label
-from engine.routing.history import EDIT, GRID, STICK, trusted_history
+from engine.routing.history import EDIT, GRID, STICK, prior_predicate, trusted_history
 from engine.tables.columns import prefer_text, prioritize
 from zhangheng.search import risky
 
@@ -22,6 +23,12 @@ def remember(s, rt):
     task.historic = trusted_history(mem, p)
     q = s["question"]
     c = patch["context"]
+    if (
+        label(task) == "article"
+        and task.intent_plan.article
+        and patch["effective"] == task.intent_plan.article + "原文"
+    ):
+        return patch
     edited = bool(c.get("is_correction") or (label(task) == "uncertain" and EDIT.search(q)))
     multi = label(task) == "multi" or parallel(q)
     matrix = bool(
@@ -39,8 +46,10 @@ def remember(s, rt):
         c.update(
             focus=effective,
             subject="",
-            article=c.get("article", "") if c.get("article") and c["article"] in q else "",
-            articles=[a for a in c.get("articles", []) if a in q],
+            article=c.get("article", "")
+            if c.get("article") and c["article"] in article_ids(q)
+            else "",
+            articles=[a for a in c.get("articles", []) if a in article_ids(q)],
             anchors=[],
             carry={},
             question_facets=[],
@@ -51,6 +60,23 @@ def remember(s, rt):
         patch.update(prev_ids=[], effective=effective, topics=[effective])
     else:
         patch = revise(amend(s, rt, patch), s, rt)
+    if (
+        label(task) in ("edit", "follow")
+        and len(q) <= rt.context.store.budget.focus
+        and not c.get("articles")
+        and c.get("origin") == "follow"
+        and not (task.historic or {}).get("substantive")
+        and not mem.dirty
+    ):
+        predicate = prior_predicate(mem, p, rt.context.store.budget)
+        if (
+            predicate
+            and not risky(predicate["question"])
+            and len(predicate["question"]) <= rt.context.store.budget.focus
+        ):
+            task.historic = predicate
+            c["based_on"] = predicate["turn"]
+            task.log("恢复问项", f"跳过翻页和目录，恢复同一文件第 {predicate['turn']} 轮的提问")
     hist = previous(task, patch["effective"])
     if hist:
         c["recall"].update(

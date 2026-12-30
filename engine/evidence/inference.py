@@ -4,7 +4,7 @@ import re
 from time import perf_counter
 
 from engine.evidence import grounding
-from engine.evidence.anchors import addresses, hints
+from engine.evidence.anchors import bind_proposals, hints, order_hints
 from engine.evidence.assignment import candidates, joint
 from engine.evidence.conditions import contradicts
 from engine.evidence.filtering import guard
@@ -150,19 +150,26 @@ def encode_prose(s, rt):
     if any(TEXT.search(x) for x in (s["question"], q)) and not CELL.search(q):
         if parts and not EDIT.search(q):
             request.pop("前一问题", None)
-    stage = "extract"
+    # Keep the wire contract simple. Resolve all candidate addresses locally.
     if task.index.dense is not None or task.model.ranker is not None:
-        stage = "anchor"
-        request["资料"]["原文"] = [f"{i}｜{h}" for i, (_, _, h) in enumerate(records, 1)]
-        matches = hints(q, records, task.index)
-        if matches:
-            request["定位词"] = matches
-            task.log("条件实体", f"{len(matches)} 段含匹配实体，仅供定位")
+        terms_by_row = hints(q, records, task.index)
+        if terms_by_row:
+            request["定位词"] = [name for _, *matches in terms_by_row for name in matches]
+            task.log("条件实体", f"{len(terms_by_row)} 段含匹配实体，仅供定位")
         if c.get("is_correction"):
             request["改口"] = "只取本轮的对象和口径"
-        if label(task) == "multi":
-            request["核验"] = "逐一对应每个并列对象和属性"
-    values = invoke(task, stage, q, request, records)
+        ordered = order_hints(q, c, needs)
+        if ordered:
+            request["问序"] = ordered
+            request["至少逐项回答"] = max(n, len(ordered))
+            task.obligations = ordered
+        if (
+            not c.get("is_correction")
+            and label(task) not in ("follow", "edit")
+            and (ordered or len(q) > 36)
+        ):
+            request.pop("前一问题", None)
+    values = invoke(task, "extract", q, request, records)
     return dict(payload=(values, needs, records), pending=[], flags={}, bound={})
 
 
@@ -211,6 +218,12 @@ def delivery(s, rt, entries, table=False):
         left, right = (a, b) if table else operative(d["text"], a, b)
         if not left <= a < b <= right:
             return
+        # Preserve the governing clause for a single answer. For several
+        # related values the exact core avoids importing a neighbouring outcome.
+        if not table and len(entries) > 1:
+            from engine.evidence.anchors import compact_span
+
+            left, right = compact_span(d["text"], a, b, left, right)
         if right - left > 106 or any(
             i != k and other[0]["id"] == d["id"] and left <= other[1] < right
             for i, other in enumerate(entries)
@@ -330,14 +343,13 @@ def verify_prose(s, rt):
     if not values:
         return
     axes = s["context"].get("question_facets") or []
-    if task.extraction_mode == "anchor":
-        parts = addresses(values, records)
-        if not parts:
-            return
-        rebuilt = values
-    else:
-        rebuilt = propose(values, records, q)
-        parts = [(v, records) for v in rebuilt]
+    required = getattr(task, "obligations", [])
+    rebuilt = propose(values, records, q)
+    parts = bind_proposals(rebuilt, records)
+    if len(parts) < len(required):
+        return
+    if len(required) == len(parts):
+        axes = required
     choices = []
     if rebuilt and rebuilt != values:
         task.log("原文量词复核", "按原文复核数字、单位和并列摘录")
@@ -369,7 +381,7 @@ def validate(s, rt):
     patch = verify_grid(s, rt) if stage == "matrix" else verify_prose(s, rt)
     if patch:
         return patch
-    if not s.get("payload") or s["payload"][0] == [] and stage in ("extract", "anchor"):
+    if not s.get("payload") or s["payload"][0] == [] and stage == "extract":
         return dict(flags={0: "missing"}, pending=[], bound={})
     return dict(flags={0: "incomplete"}, pending=[0], bound={})
 
@@ -385,9 +397,8 @@ def reconcile(s, rt):
     if patch.get("payload"):
         patch.update(grounding.checked(dict(wide, **patch), rt, False))
     # A repair must not silently drop a previously identified question.
-    if rt.context.task.extraction_mode == "anchor":
-        first = s.get("payload", (None,))[0]
-        expected = max(minimum(s["effective"]), len(first or ()))
+    if rt.context.task.extraction_mode == "extract":
+        expected = max(minimum(s["effective"]), len(getattr(rt.context.task, "obligations", ())))
         if len(patch.get("bound", {})) < expected:
             return dict(flags={0: "incomplete"}, pending=[], bound={})
     patch["pending"] = []

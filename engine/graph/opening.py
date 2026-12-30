@@ -394,6 +394,9 @@ def remember(s, rt):
     if not m or m.sid != s["sid"]:
         raise ValueError("会话快照不可用")
     decision = task.intent_plan
+    if decision.label == "reset":
+        task.log("记忆边界", "停止继承历史，已保存的笔记和会话保持不变")
+        return resolve_context(dict(s, question="清空上下文"), rt)
     keys = store.title_index.find(s["question"], m)
     if decision.label == "overview" and not decision.article:
         # Do not use an approximate title to switch files or resolve a pending choice.

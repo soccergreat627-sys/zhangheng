@@ -1,6 +1,6 @@
 # 公开公文的连续追问评测
 
-复现分两步。先按原件坐标恢复锁定的试题，再让待测版本分别作答。恢复和评分只依赖 Python 3.11 及以上版本的标准库，均不访问网络。
+这一页对应首次试验。第二次候选使用[另 40 份文件的独立验证](confirm/README.md)。发布版另有[16 份文件的范围验证](scope/README.md)。复现分两步。先按原件坐标恢复锁定的试题，再让待测版本分别作答。恢复和评分只依赖 Python 3.11 及以上版本的标准库，均不访问网络。
 
 ## 复原试题
 
@@ -47,11 +47,13 @@ python -m unittest benchmark.heldout.test_heldout
 
 ```sh
 git worktree add --detach ../zhangheng-base 547add9
+git worktree add --detach ../zhangheng-first 9ca151d
+cp -R benchmark/gazette benchmark/heldout ../zhangheng-first/benchmark/
 cp -R benchmark/gazette benchmark/heldout ../zhangheng-base/benchmark/
 export BGE="$PWD/models/bge-small-zh-v1.5"
 export MODELS="$PWD/models/previous"
 (cd ../zhangheng-base && python -m benchmark.heldout.replay base ../work/docs ../work/run --dense-path "$BGE")
-python -m benchmark.heldout.replay new ../work/docs ../work/run --dense-path "$BGE" --model-dir "$MODELS"
+(cd ../zhangheng-first && python -m benchmark.heldout.replay new ../work/docs ../work/run --dense-path "$BGE" --model-dir "$MODELS")
 ```
 
 这些命令只做本地预检。实际在线运行需在进程环境中设置 `ZHIPU_API_KEY`，并在两条 `replay` 命令各自末尾追加 `--online`。**这会向智谱发送公开问题、必要上下文及候选原文，涉及上千次请求，可能计费。** 请核对预算和服务并发限制。每个版本默认两个并行会话，可用 `--workers 1`。先确认没有同名答卷，脚本不覆盖现有答卷。输出含原件和请求内容，请留在本机。
@@ -84,9 +86,10 @@ python benchmark/heldout/score.py ../work/run base new --out ../work/run/summary
 
 ## 冻结上文做局部消融
 
-完成评分后，使用新版仓库重建临时文库并逐轮写回已保存的真实回答。关闭重排只改变本轮检索，不会改变后轮看到的历史。关闭意图分类器只重放到路由和拆分阶段。此过程不调用线上模型，无法测出假设修改后生成答案或多轮累计误差的变化。
+完成评分后，使用当前批次的候选版工作树重建临时文库并逐轮写回已保存的真实回答。关闭重排只改变本轮检索，不会改变后轮看到的历史。关闭意图分类器只重放到路由和拆分阶段。此过程不调用线上模型，无法测出假设修改后生成答案或多轮累计误差的变化。
 
 ```sh
+cd ../zhangheng-first
 python -m benchmark.heldout.ablate --docs ../work/docs --models "$MODELS" --dense-path "$BGE" --cache ../work/run/storage/new/cache --runs ../work/run/new.jsonl --index ../work/run/new.index.jsonl --output ../work/run/ablation.jsonl --no-intent --verify-ranker --expected-turns 870
 python -m benchmark.heldout.diagnose ../work/run ../work/run/ablation.jsonl ../work/run/grades.csv
 ```

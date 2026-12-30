@@ -11,6 +11,7 @@ from math import log2
 from pathlib import Path
 
 from .restore_cases import QUESTION_SHA
+from .confirm.restore_cases import QUESTION_SHA as CONFIRM_SHA
 from .score import keyed, read_jsonl, versions
 
 
@@ -30,7 +31,7 @@ def retrieval(ranking, targets):
 
 def run(folder, ablation, destination):
     questions = folder / "questions.jsonl"
-    if sha256(questions.read_bytes()).hexdigest() != QUESTION_SHA:
+    if sha256(questions.read_bytes()).hexdigest() not in (QUESTION_SHA, CONFIRM_SHA):
         raise ValueError("Use the locked question set")
     cases = keyed(read_jsonl(questions))
     index = versions(folder, "new")

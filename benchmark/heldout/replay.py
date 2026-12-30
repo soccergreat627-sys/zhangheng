@@ -151,10 +151,25 @@ def replay(app, arm, out, key, workers=2):
 MANIFEST = "e55c58c3146379936e763200f5485c802a36cc496d39f88b3913e18b65a8c11e"
 
 
-def stage_public_inputs(source, destination, out):
-    """Only stage the 96 verified files. Ignore unrelated local documents, including symlinks."""
+def stage_public_inputs(source, destination, out, confirm=False, scope=False):
+    """Only stage the verified files. Ignore unrelated local documents, including symlinks."""
     manifest = Path(__file__).resolve().parents[1] / "gazette" / "manifest.csv"
-    data = verify(manifest.read_bytes(), MANIFEST, "manifest.csv")
+    if scope:
+        from .scope.restore_cases import rebuild as build
+        from benchmark.gazette.restore import SCOPE_SHA256
+
+        manifest = manifest.parent / "scope" / "manifest.csv"
+        checksum = SCOPE_SHA256
+    elif confirm:
+        from .confirm.restore_cases import rebuild as build
+        from benchmark.gazette.restore import CONFIRM_SHA256
+
+        manifest = manifest.parent / "confirm" / "manifest.csv"
+        checksum = CONFIRM_SHA256
+    else:
+        build = rebuild
+        checksum = MANIFEST
+    data = verify(manifest.read_bytes(), checksum, "manifest.csv")
     for record in csv.DictReader(data.decode("utf-8-sig").splitlines()):
         name = record["filename"]
         path = source / name
@@ -162,7 +177,7 @@ def stage_public_inputs(source, destination, out):
             raise ValueError("Missing or unsafe input file")
         with (destination / name).open("xb") as output:
             output.write(verify(path.read_bytes(), record["sha256"], record["id"]))
-    locked = rebuild(manifest, destination)
+    locked = build(manifest, destination)
     if locked != (out / "questions.jsonl").read_bytes():
         raise ValueError("Run restore_cases before replay")
 
@@ -178,12 +193,26 @@ def main():
     parser.add_argument("--model-dir", type=Path)
     parser.add_argument("--workers", type=int, choices=(1, 2), default=2)
     parser.add_argument("--online", action="store_true")
+    parser.add_argument("--confirm", action="store_true", help="第二轮独立公报和问题集")
+    parser.add_argument("--scope", action="store_true", help="第三批文件范围验证")
     args = parser.parse_args()
+    if args.scope and args.confirm:
+        parser.error("一次仅可选择一批")
     import launch
 
     has_intent = (Path(launch.__file__).parent / "engine/routing/intent.py").exists()
     if has_intent != (args.arm == "new"):
         parser.error("Run base from commit 547add9 and new from the release worktree")
+    if has_intent:
+        from engine.evidence import anchors
+
+        if (
+            args.scope
+            and not (Path(launch.__file__).parent / "engine/routing/addresses.py").exists()
+        ):
+            parser.error("Use release 2d0dd87 or later for --scope")
+        if hasattr(anchors, "bind_proposals") != (args.confirm or args.scope):
+            parser.error("First arm requires 9ca151d. Use --confirm for the release.")
     if (args.arm == "new") != bool(args.model_dir):
         parser.error("Only the new arm requires --model-dir")
     if (args.out / f"{args.arm}.jsonl").exists():
@@ -200,7 +229,7 @@ def main():
             reranker=args.model_dir / "rank",
         )
     with TemporaryDirectory(prefix="public-docs-") as tmp:
-        stage_public_inputs(args.source, Path(tmp), args.out)
+        stage_public_inputs(args.source, Path(tmp), args.out, args.confirm, args.scope)
         with application(source=Path(tmp), **kwargs) as app:
             if args.online:
                 replay(app, args.arm, args.out, os.environ["ZHIPU_API_KEY"].strip(), args.workers)

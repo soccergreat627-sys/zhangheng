@@ -5,7 +5,7 @@
 
 **面向中文长公文的本地研读与证据问答工作台。** 输入文件名，打开概览与目录。按条号追问，切换新旧版本，核对原文，把需要的证据和自己的注释一起导出。
 
-[96 份公文实测](docs/field-evaluation.md) · [实训权重迁移](docs/legacy.md) · [快速启动](#快速启动) · [文库构建](docs/ingestion.md) · [架构与记忆](docs/architecture.md) · [增量缓存](docs/cache.md) · [文字版 PDF](docs/pdf.md) · [本机推理](docs/local-model.md) · [BERT 训练](docs/models.md) · [评测说明](docs/evaluation.md) · [已知局限](#已知局限)
+[152 份公文的分批实测](docs/field-evaluation.md) · [实训权重迁移](docs/legacy.md) · [快速启动](#快速启动) · [文库构建](docs/ingestion.md) · [架构与记忆](docs/architecture.md) · [增量缓存](docs/cache.md) · [文字版 PDF](docs/pdf.md) · [本机推理](docs/local-model.md) · [BERT 训练](docs/models.md) · [评测说明](docs/evaluation.md) · [已知局限](#已知局限)
 
 ![在虚构研修院制度中打开文件、查看目录并继续追问](docs/overview.png)
 
@@ -123,13 +123,23 @@ python -m pip install -r requirements-ml.txt
 
 ## 验证与评测
 
+在 152 份此前未用于本项目评测的国务院公报文件上，共做了三批 FlashX 对照，分别冻结版本和试卷。**三批不能合并成一个准确率。** [完整结果、失败记录与逐轮统计](docs/field-evaluation.md)可离线复算。
+
+| 试验 | 改动前 → 当批版本 | 主要发现 |
+| --- | --- | --- |
+| 96 份，870 轮 | 347 → 487 轮通过 | 模型报段号增加复核，三问整题 73 → 65，撤下这条路径 |
+| 40 份，357 轮 | 156 → 271 轮通过 | 改为本地绑定。整体 P95 3.16 → 2.47 秒，三问 54 → 58，文件次序回指 0/20 |
+| 另 16 份，84 轮定位专项 | 32 → 68 轮通过 | 发布版按文件序号回指 2 → 15（共 17 轮），但文件内分项摘取 7 → 2（共 10 轮），仍有 8 轮错引 |
+
+这是假定用户按预先编写的多轮对话追问、按引用与原文严格判分的结果。没有覆盖真实生产流量、扫描件或复杂表格。以下虚构样例仅检查功能。
+
 ```sh
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m pytest -q
 ```
 
-`python -m benchmark.parity` 可另行核对 119 轮与首个公开版的行为差异，当前有 [4 轮不同](docs/evaluation.md#旧版行为对照)，严格比对会返回 1。测试自动创建临时文库，在随机本机端口回放对话，模拟模型返回，验证过期页面写入、错引拦截、笔记并发编辑和导出。未安装训练依赖、未指定迁移权重时共跳过三项可选模型测试。PDF 测试会用 ReportLab 在临时目录生成文件。[GitHub Actions](.github/workflows/ci.yml) 在 Windows、Linux 上运行基础检查。
+`python -m benchmark.parity` 可另行核对 119 轮与首个公开版的行为差异，当前有 [22 轮不同](docs/evaluation.md#旧版行为对照)，严格比对会返回 1。测试自动创建临时文库，在随机本机端口回放对话，模拟模型返回，验证过期页面写入、错引拦截、笔记并发编辑和导出。未安装训练依赖、未指定迁移权重时共跳过三项可选模型测试。PDF 测试会用 ReportLab 在临时目录生成文件。[GitHub Actions](.github/workflows/ci.yml) 在 Windows、Linux 上运行基础检查。
 
 | 随仓库公开的离线回归 | 本地运行结果 |
 | --- | --- |

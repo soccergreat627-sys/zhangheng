@@ -24,9 +24,18 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def manifest() -> dict[str, dict[str, str]]:
-    data = MANIFEST.read_bytes().replace(b"\r\n", b"\n")
-    if digest(data) != CSV_SHA256:
+CONFIRM_SHA256 = "31b9a26f94814f8be407c793bcd013547718bd3697a7524eb60b368a8e2bbad9"
+
+
+SCOPE_SHA256 = "60253b0c98423912558ee5cf7db89f9e5a4a9465e035bc8ba58464a3e5fd237e"
+
+
+def manifest(confirm=False, scope=False) -> dict[str, dict[str, str]]:
+    path = MANIFEST.parent / "confirm" / MANIFEST.name if confirm else MANIFEST
+    if scope:
+        path = MANIFEST.parent / "scope" / MANIFEST.name
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    if digest(data) != (SCOPE_SHA256 if scope else CONFIRM_SHA256 if confirm else CSV_SHA256):
         raise ValueError("manifest.csv 校验失败，请检查是否下载完整")
     rows = list(csv.DictReader(io.StringIO(data.decode("utf-8"))))
     for row in rows:
@@ -102,8 +111,12 @@ def main() -> int:
     parser.add_argument("folder", type=Path, help="指定专用输出目录")
     parser.add_argument("--ids", nargs="+", help="指定编号，默认选择全部")
     parser.add_argument("--check", action="store_true", help="只校验本地 TXT，不联网")
+    parser.add_argument("--confirm", action="store_true", help="使用第二批 40 份材料")
+    parser.add_argument("--scope", action="store_true", help="仅验证文件指代的 16 份材料")
     args = parser.parse_args()
-    rows = manifest()
+    if args.scope and args.confirm:
+        parser.error("一次仅可选择一批")
+    rows = manifest(args.confirm, args.scope)
     ids = dict.fromkeys(args.ids or rows)
     if missing := set(ids) - rows.keys():
         parser.error("未知编号 " + ", ".join(sorted(missing)))

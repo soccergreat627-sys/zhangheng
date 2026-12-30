@@ -123,6 +123,7 @@ def main():
     parser.add_argument(
         "--source", type=Path, help="本地 DOCX/TXT/PDF 文件或目录，默认使用虚构样例"
     )
+    parser.add_argument("--home", type=Path, help="本机缓存、会话与笔记目录，不改变模型配置位置")
     parser.add_argument("--temporary", action="store_true", help="结束时丢弃本次会话和笔记")
     parser.add_argument(
         "--online", action="store_true", help="启用智谱 FlashX，问题、上下文和候选原文将离开本机"

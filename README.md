@@ -5,7 +5,7 @@
 
 **面向中文长公文的本地研读与证据问答工作台。** 输入文件名，打开概览与目录。按条号追问，切换新旧版本，核对原文，把需要的证据和自己的注释一起导出。
 
-[快速启动](#快速启动) · [文库构建](docs/ingestion.md) · [架构与记忆](docs/architecture.md) · [增量缓存](docs/cache.md) · [文字版 PDF](docs/pdf.md) · [本机推理](docs/local-model.md) · [BERT 训练](docs/models.md) · [评测说明](docs/evaluation.md) · [已知局限](#已知局限)
+[96 份公文实测](docs/field-evaluation.md) · [实训权重迁移](docs/legacy.md) · [快速启动](#快速启动) · [文库构建](docs/ingestion.md) · [架构与记忆](docs/architecture.md) · [增量缓存](docs/cache.md) · [文字版 PDF](docs/pdf.md) · [本机推理](docs/local-model.md) · [BERT 训练](docs/models.md) · [评测说明](docs/evaluation.md) · [已知局限](#已知局限)
 
 ![在虚构研修院制度中打开文件、查看目录并继续追问](docs/overview.png)
 
@@ -63,7 +63,7 @@ python -m pip install -r requirements-pdf.txt
 python launch.py --source ./documents
 ```
 
-普通启动按文件内容和模型摘要复用解析、词法特征及可选向量。未变的文库还会复用 SQLite 快照。`--no-cache` 跳过缓存，`--temporary` 同时禁用持久缓存与历史写入。请先阅读[数据留存说明](docs/cache.md)和[原文坐标、合并单元格与入库限制](docs/ingestion.md)。
+可用 `--home ./private` 指定本机保存位置，默认在 `~/.zhangheng/`。普通启动按文件内容和模型摘要复用解析、词法特征及可选向量。未变的文库还会复用 SQLite 快照。`--no-cache` 跳过缓存，`--temporary` 同时禁用持久缓存与历史写入。请先阅读[数据留存说明](docs/cache.md)和[原文坐标、合并单元格与入库限制](docs/ingestion.md)。
 
 会话和笔记按文库快照及运行模式分别保存。旧版已有记录由本地阅览模式读取。切换到本机模型或智谱在线模式时会进入独立的历史空间。
 
@@ -91,8 +91,18 @@ python launch.py --online --temporary
 
 可以先打开仪器借用管理办法，再问“研修生个人借用仪器，最长借几天，同时最多借几台，领用前多久登记？”并逐项点开证据。遇到回答不完整、条件不符或文件版本不确定时，以原件为准。
 
+## 三个自训 BERT 怎样参与问答
+
+| 阶段 | 任务 | 实际用途 |
+| --- | --- | --- |
+| 文档入库 | 结构 BIO | 补充样式和条号不能确定的标题，保留编号、标题及页码预测 |
+| 文档入库 | 条件 BIO | 记录主体、金额、时限、条件和例外的原文坐标，部分实体参与取证和记忆 |
+| 自由问答 | Cross-Encoder | 在当前文件内重排最多 12 个候选段，保留召回顺序的先验权重 |
+
+从原项目迁移请读[转换和原版对齐记录](docs/legacy.md)。有完整三模型目录时，运行 `python launch.py --model-dir models/previous`。也可将三个目录放到 `~/.zhangheng/models/` 下，或在 `~/.zhangheng/models.json` 指定 `model_dir` 和 `dense_path` 两个本机绝对路径。启动日志显示启用的组件，`--no-profile` 跳过自动配置。发布包没有私有底座和增量，空环境只启用基础检索。BGE 同时服务于检索和本地意图分类，问答模型仍需选择上述本机或在线模式。
+
 <details>
-<summary>启用可选检索模型与自训 BERT</summary>
+<summary>安装检索与训练依赖</summary>
 
 ```sh
 python -m pip install -r requirements-dense.txt
@@ -117,10 +127,9 @@ python -m pip install -r requirements-ml.txt
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m pytest -q
-python -m benchmark.parity
 ```
 
-`benchmark.parity` 另行核对 119 轮与首个公开版的行为差异，其中包含原来的 26 轮。测试自动创建临时文库，在随机本机端口回放对话，模拟模型返回，验证过期页面写入、错引拦截、笔记并发编辑和导出。未安装训练依赖时跳过两项小模型测试。PDF 测试会用 ReportLab 在临时目录生成文件。[GitHub Actions](.github/workflows/ci.yml) 在 Windows、Linux 上运行基础检查。
+`python -m benchmark.parity` 可另行核对 119 轮与首个公开版的行为差异，当前有 [4 轮不同](docs/evaluation.md#旧版行为对照)，严格比对会返回 1。测试自动创建临时文库，在随机本机端口回放对话，模拟模型返回，验证过期页面写入、错引拦截、笔记并发编辑和导出。未安装训练依赖、未指定迁移权重时共跳过三项可选模型测试。PDF 测试会用 ReportLab 在临时目录生成文件。[GitHub Actions](.github/workflows/ci.yml) 在 Windows、Linux 上运行基础检查。
 
 | 随仓库公开的离线回归 | 本地运行结果 |
 | --- | --- |

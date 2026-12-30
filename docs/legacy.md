@@ -42,10 +42,10 @@ python -m training.convert --base ../bert_final --project ../llm2bgmdl --output 
 ## 启动与核对
 
 ~~~bash
-python launch.py --temporary --structure-model models/previous/structure --entity-model models/previous/condition --reranker models/previous/rank
+python launch.py --temporary --model-dir models/previous
 ~~~
 
-默认使用仓库的虚构文档。可以加 `--source ./documents`。三个开关可以独立使用。CUDA 可用时自动使用 GPU，否则使用 CPU。结构和条件模型参与文档解析，命中文档缓存时可直接复用标注。重排模型用于问答时对多条候选排序。打开文件、直接定位条文等路径不一定触发重排。
+默认使用仓库的虚构文档。可以加 `--source ./documents`。可以用 `--no-profile --structure-model models/previous/structure` 单独启用结构模型。条件和排序模型对应 `--entity-model` 与 `--reranker`。CLI 也能从 `~/.zhangheng/models.json` 的 `model_dir` 和 `dense_path` 读取本机绝对目录，或发现 `~/.zhangheng/models/{structure,condition,rank}`。显式指定 `--model-dir` 会跳过整个自动配置。Python 的 `application()` 仅使用显式参数。`--temporary` 控制数据保存，不会停用自动配置。CUDA 可用时自动使用 GPU，否则使用 CPU。结构和条件模型参与文档解析，命中文档缓存时可直接复用标注。重排模型用于问答时对多条候选排序。打开文件、直接定位条文等路径不一定触发重排。
 
 以上命令仅开启本地阅览。需要自由问答时可配置[本机模型](local-model.md)，或按[启动说明](../README.md)配置智谱并追加 `--online`。启用智谱后，提问、必要上下文和候选原文会发送给云端，使用前请确认文档已获授权。
 

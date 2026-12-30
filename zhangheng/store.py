@@ -136,7 +136,7 @@ class Store:
                 raise KeyError(name)
             return result
 
-    def index(self, dense_path=""):
+    def index(self, dense_path="", *, cache=None):
         from .search import Index
 
         with self._lock, self.tx() as db:
@@ -146,5 +146,5 @@ class Store:
             if key not in self._cache:
                 rows = db.execute("""SELECT id, c.name AS source, c.version, title, text, locator, kind, project
                     FROM chunks c JOIN docs USING(name,version) WHERE active=1 ORDER BY id""")
-                self._cache = {key: Index([dict(c) for c in rows], dense_path, rev)}
+                self._cache = {key: Index([dict(c) for c in rows], dense_path, rev, cache=cache)}
             return self._cache[key]

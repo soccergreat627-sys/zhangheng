@@ -1,16 +1,16 @@
 """Exercise the real HTTP stack, graph, journal and exporters against isolated snapshots."""
 
+import json
+import threading
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from io import BytesIO
-import json
-import threading
 from urllib.parse import urlencode
 from zipfile import ZipFile
 
 import pytest
 
-from benchmark.cases import GRANT, OLD, NEW, KIT
+from benchmark.cases import GRANT, KIT, NEW, OLD
 from benchmark.run import LocalClient, replay
 from launch import application
 
@@ -71,7 +71,7 @@ def test_loopback_boundary(client):
 
 def test_compare_has_no_empty_pairs(client):
     api, _ = client
-    comparison = api("compare682?" + urlencode({"left": OLD, "right": NEW}))
+    comparison = api("compare?" + urlencode({"left": OLD, "right": NEW}))
     assert comparison["pairs"]
     assert comparison["total"] >= len(comparison["pairs"])
     assert any(p["status"] == "changed" for p in comparison["pairs"])
@@ -160,3 +160,38 @@ def test_reject_stale_browser(client):
         )
         assert status == 400
     assert not api("state")["sessions"]
+
+
+def test_memory_panel_has_aliases_before_and_after_edits(client):
+    api, _ = client
+    run = api("ask", {"question": GRANT})
+    sid = run["session_id"]
+    endpoint = "memory?sid=" + sid
+    memory = api(endpoint)
+    assert memory["aliases"] == []
+    assert "scope_basis" in memory and memory["pending_scope"]["count"] == 0
+    command = dict(sid=sid, project=GRANT, name="交流资助")
+    api("alias", {**command, "action": "save"})
+    assert api(endpoint)["aliases"] == [{"name": "交流资助", "project": GRANT}]
+    api("alias", {**command, "action": "remove"})
+    assert not api(endpoint)["aliases"]
+
+
+def test_mode_history_isolation(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setenv("ZHIPU_API_KEY", "placeholder")
+    with running(home=tmp_path) as (api, _):
+        row = api("ask", {"question": KIT})["citations"][0]
+        api("notes", dict(action="add", row=row["id"]))
+    for mode in (
+        dict(online=True),
+        dict(local_url="http://127.0.0.1:11434/v1", local_model="tiny"),
+    ):
+        with patch("engine.models.reader.Live._send", side_effect=AssertionError("no requests")):
+            with running(home=tmp_path, **mode) as (api, _):
+                assert api("state")["sessions"] == []
+                assert api("note-summary")["total"] == 0
+    with running(home=tmp_path) as (api, _):
+        assert len(api("state")["sessions"]) == 1
+        assert api("note-summary")["total"] == 1

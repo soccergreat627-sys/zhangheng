@@ -1,16 +1,16 @@
 """Unit tests for the replay guard, scoring and example corpus. No HTTP needed."""
 
 import hashlib
-from importlib.util import find_spec
 import json
+import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from .cases import FIXTURES, LIVE, OFFLINE, OLD
 from .grade import contains, resolve, score, structure, summarize
-from .run import LocalClient, MODEL, ROOT, check_catalog
+from .run import MODEL, ROOT, LocalClient, check_catalog
 
 
 def fixture_catalog():
@@ -177,6 +177,7 @@ class ReleaseTests(unittest.TestCase):
     @unittest.skipUnless(find_spec("docx"), "DOCX conversion requires python-docx")
     def test_docx_round_trip(self):
         from docx import Document
+
         from examples.make_docx import convert
 
         with TemporaryDirectory(dir=Path(__file__).parent) as temp:

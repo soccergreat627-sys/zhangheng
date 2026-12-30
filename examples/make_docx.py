@@ -1,9 +1,8 @@
 """Produce editable demonstration documents from the bundled UTF-8 source."""
 
 import argparse
-from pathlib import Path
 import re
-
+from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent / "documents"
 CHAPTER = re.compile(r"^第[一二三四五六七八九十百零〇0-9]+章")

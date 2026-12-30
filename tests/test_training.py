@@ -1,14 +1,14 @@
 """Runs offline. A tiny randomly initialized BERT checks all three training paths."""
 
-from argparse import Namespace
-from contextlib import redirect_stdout
 import gc
 import importlib.util
 import io
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from argparse import Namespace
+from contextlib import redirect_stdout
+from pathlib import Path
 
 from training.bio import decode, encode, labels_for, span_metrics, viterbi
 from training.data import examples, validate

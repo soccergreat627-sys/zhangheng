@@ -32,7 +32,7 @@ async function request(path, body, signal) {
   // A different service can reuse the port while an old tab still promises local reading.
   if (body) {
     if (!ui.snapshot) throw new Error('服务尚未就绪，请刷新页面。');
-    headers['X-ZH-Mode'] = ui.offline ? 'offline' : 'online';
+    headers['X-ZH-Mode'] = ui.mode;
     headers['X-ZH-Snapshot'] = ui.snapshot;
   }
   let r;
@@ -166,8 +166,11 @@ async function load() {
     $('model').textContent = '连接中断';
     throw e;
   });
-  if (!/^[0-9a-f]{32}$/.test(catalog.snapshot) ||
-      !['本地阅览模式', 'glm-4-flashx-250414'].includes(catalog.model)) {
+  const knownMode = (catalog.mode === 'offline' && catalog.model === '本地阅览模式') ||
+    (catalog.mode === 'online' && catalog.model === 'glm-4-flashx-250414') ||
+    (catalog.mode === 'local' && typeof catalog.model === 'string' &&
+      catalog.model.length > 0 && catalog.model.length <= 320);
+  if (!/^[0-9a-f]{32}$/.test(catalog.snapshot) || !knownMode) {
     ui.ready = false;
     throw new Error('无法确认服务模式，请检查本地服务。');
   }
@@ -178,7 +181,8 @@ async function load() {
     throw new Error('本机服务已重启，请重新加载页面后再操作。');
   }
   ui.snapshot = catalog.snapshot;
-  ui.offline = catalog.model === '本地阅览模式';
+  ui.mode = catalog.mode;
+  ui.offline = ui.mode === 'offline';
   ui.demo = catalog.demo === true;
   const storage = $('storage');
   storage.title = catalog.temporary ? '关闭服务后清除本次对话与笔记' : '关闭服务后仍保留对话和笔记';
@@ -188,13 +192,16 @@ async function load() {
     ? '先打开文件看目录，再输入「第四条原文」或「下一条原文」。'
     : '打开文件查看概览和目录，或直接输入文件名和问题。';
   $('public-warning').innerHTML = icon('shield') + (ui.offline
-    ? '本地阅览模式 · 可查条文、对照和记笔记。自由问答需启用在线模式。'
+    ? '本地阅览模式 · 可查条文、对照和记笔记。自由问答可选本机推理或在线模式。'
+    : ui.mode === 'local'
+    ? '本机推理 · 问题、必要的上文与候选原文将发送至本机模型服务。请确认该服务可信且不会外发。'
     : '仅限公开内容。在线问答会将问题、必要的上文与候选原文发送至智谱，可能计费。请勿输入隐私、密钥或内部资料。');
   ui.docs = catalog.docs;
   ui.sessions = data.sessions;
   ui.ready = true;
   $('lamp').classList.toggle('on', !ui.offline);
-  $('model').textContent = ui.offline ? catalog.model : '在线 · ' + catalog.model;
+  $('model').textContent = (ui.offline ? '' : ui.mode === 'local' ? '本机推理 · ' : '在线 · ') + catalog.model;
+  $('model').title = $('model').textContent;
   $('version').textContent = 'V' + catalog.version;
   $('doc-count').textContent = count(ui.docs.length);
   $('scope').innerHTML = `${icon('books')} ${count(ui.docs.length)} 份${ui.demo ? '虚构样例' : '本地文件'} <i></i>
@@ -321,8 +328,8 @@ async function ask(clear = false, selection = '') {
   ui.sessions = [ui.sessions.find(s => s.id === ui.id) ||
     {id: ui.id, title: r.question.slice(0, 55)}, ...ui.sessions.filter(s => s.id !== ui.id)];
   ui.sessions[0].turns=r.context.turn;
-  if(r.context.turn===1 && r.context.overview682 && /^打开文件编号/.test(r.question))
-    ui.sessions[0].title=r.context.overview682.doc.title;
+  if(r.context.turn===1 && r.context.overview && /^打开文件编号/.test(r.question))
+    ui.sessions[0].title=r.context.overview.doc.title;
   view();
   syncSaves();
   if (!reader.open && !mobile.matches) question.focus({preventScroll: true});
@@ -398,7 +405,7 @@ function trace(r) {
   const log = events.map(step =>
     `<li><b>${esc(step.tool)}</b> · ${elapsed(step.ms)}<p>${esc(step.detail)}</p></li>`).join('');
   return `<details class="trace"><summary>${icon('trace')}运行轨迹${icon('down')}</summary>
-    <div>模型调用 ${esc(r.model_calls ?? '—')} 次 · ${esc(r.tokens ?? '—')} Token · 降级 ${esc(r.fallbacks ?? '—')} 次</div>
+    <div>模型调用 ${esc(r.model_calls ?? '—')} 次 · ${esc(r.tokens ?? '未提供')} Token · 降级 ${esc(r.fallbacks ?? '—')} 次</div>
     <ol class="nodes">${steps}</ol>
     ${log ? `<details><summary>工具记录 · ${events.length} 条${icon('down')}</summary><ol>${log}</ol></details>` : ''}
     <small>运行 ID　${esc(r.id)}</small></details>`;
@@ -700,7 +707,7 @@ function handleClick(button) {
     case 'clear': confirmClear();break;
     case 'insert': insert(ui.docs[i]); break;
     case 'read': read(Number(i), null, button.closest('#memory') ? selectedRun() || ui.runs.at(-1) : r); break;
-    case 'context6': showLinked6(r,button);break;case 'evidence': {
+    case 'workspaceContext': workspaceShowLinked(r,button);break;case 'evidence': {
       const refs = citations(r), c = refs.get(Number(n));
       const item = button.dataset.item && verifiedItems(r, refs)?.[Number(button.dataset.item) - 1];
       const group=button.dataset.item?.startsWith('g')?sourceGroups(r,refs)?.[Number(button.dataset.item.slice(1))]:null;
@@ -813,36 +820,37 @@ function sourceView(run,refs){
     const cite=refs.get(n);
     const name=labels.length?labels.map(esc).join('　/　'):(groups.length===1?'原文摘录':'第 '+seq.join('、')+' 项');
     const location=[cite.locator].filter(Boolean).map(esc).join(' · ');
-    return '<div class="source514"><div class="point514">'+name+'</div>'+esc(text)+' '+reference(n,'g'+i)+'<div class="origin514">'+location+saveLink(cite.id)+'</div>'+((run.grid61?.[n]||run.context?.evidence?.[n-1]?.paragraph)?'<details class="detail682"><summary>核对依据'+icon('down')+'</summary>'+cellContext61(run,n)+proof6(run,n)+'</details>':'')+'</div>';
+    return '<div class="workspaceSource"><div class="workspacePoint">'+name+'</div>'+esc(text)+' '+reference(n,'g'+i)+'<div class="workspaceOrigin">'+location+saveLink(cite.id)+'</div>'+((run.table_context?.[n]||run.context?.evidence?.[n-1]?.paragraph)?'<details class="workspaceDetail"><summary>核对依据'+icon('down')+'</summary>'+workspaceCellContext(run,n)+workspaceProof(run,n)+'</details>':'')+'</div>';
   });
   return cards.join('');
 }
 
-function proof6(run,n){
+function workspaceProof(run,n){
   const m=run.context?.evidence?.[n-1]
   if(!m || !m.paragraph)return ''
   const cell=m.cell
-  const coord=['原文第 '+m.paragraph+' 段','规范化字符区间 ['+m.span.join(', ')+')']
+  const location=m.pdf_page?'PDF 第 '+m.pdf_page+' 页，提取文本第 '+m.pdf_line+' 行':'原文第 '+m.paragraph+' 段'
+  const coord=[location,'规范化字符区间 ['+m.span.join(', ')+')']
   if(cell)coord.push('表 '+cell[0]+' · 第 '+cell[1]+' 行第 '+cell[2]+' 列')
   if(m.toc_page)coord.push('目录标注第 '+m.toc_page+' 页')
   const types={SUBJECT:'主体',MONEY:'金额',TIME:'时间',CONDITION:'条件',EXCEPTION:'例外'}
-  const terms=(m.terms||[]).map(([k,v])=>'<span class="pill6">'+esc(types[k]||k)+' · '+esc(v)+'</span>').join('')
+  const terms=(m.terms||[]).map(([k,v])=>'<span class="workspacePill">'+esc(types[k]||k)+' · '+esc(v)+'</span>').join('')
   const links={path:'章节',xref:'关联条款',lead:'前置语境',table:'表头与行名',children:'下属原文'}
-  const lines=Object.entries(m.links||{}).flatMap(([k,v])=>v.map(i=>'<button type="button" aria-expanded="false" data-act="context6" data-n="'+Number(n)+'" data-line="'+Number(i)+'">'+esc(links[k]||k)+' · 第 '+Number(i)+' 行</button>'))
-  return '<details class="proof6"><summary>查看章节、原文坐标与条件</summary>'+
+  const lines=Object.entries(m.links||{}).flatMap(([k,v])=>v.map(i=>'<button type="button" aria-expanded="false" data-act="workspaceContext" data-n="'+Number(n)+'" data-line="'+Number(i)+'">'+esc(links[k]||k)+' · 第 '+Number(i)+' 行</button>'))
+  return '<details class="workspaceProof"><summary>查看章节、原文坐标与条件</summary>'+
     (m.path?.length?'<div><b>'+m.path.map(esc).join(' › ')+'</b></div>':'')+
     '<div>'+coord.map(esc).join(' · ')+'</div>'+
-    (lines.length?'<div class="nav6">'+lines.join(' ')+'</div><div role="status" class="related6" hidden></div>':'')+
+    (lines.length?'<div class="workspaceNav">'+lines.join(' ')+'</div><div role="status" class="workspaceRelated" hidden></div>':'')+
     (terms?'<div>'+terms+'</div><small>小模型抽取的是候选信息，请以引用原文为准。</small>':'')+'</details>'
 }
 
-async function showLinked6(r,button){
-  const p=button.closest('.proof6'),target=p.querySelector('.related6')
+async function workspaceShowLinked(r,button){
+  const p=button.closest('.workspaceProof'),target=p.querySelector('.workspaceRelated')
   const n=Number(button.dataset.n),line=Number(button.dataset.line),c=citations(r).get(n)
   const anchor=r.context?.evidence?.[n-1]
   if(!anchor||!c||!Object.values(anchor.links||{}).some(a=>a.includes(line)))return
   const opened=button.getAttribute('aria-expanded')==='true'
-  for(const b of p.querySelectorAll('.nav6 button'))b.setAttribute('aria-expanded','false')
+  for(const b of p.querySelectorAll('.workspaceNav button'))b.setAttribute('aria-expanded','false')
   if(opened){target.hidden=true;target.replaceChildren();return}
   button.setAttribute('aria-expanded','true')
   target.hidden=false;target.textContent='正在核对文件版本…'
@@ -852,7 +860,8 @@ async function showLinked6(r,button){
     const {chunks}=await api('documents?'+args)
     if(button.getAttribute('aria-expanded')!=='true')return
     if(citedIndex(chunks,c)<0)throw Error()
-    const entries=chunks.filter(x=>x.locator==='第'+line+'行')
+    const base='第'+line+'行'
+    const entries=chunks.filter(x=>x.locator===base||x.locator?.startsWith(base+'（PDF 第'))
     if(entries.length!==1)throw Error()
     target.textContent=button.textContent+'　'+entries[0].text
   }catch{
@@ -860,105 +869,105 @@ async function showLinked6(r,button){
   }
 }
 
-function cellContext61(run,n){
-  const grid=run.grid61?.[n]
+function workspaceCellContext(run,n){
+  const grid=run.table_context?.[n]
   if(!grid)return ''
   const name='表 '+Number(grid.table)+' · 第 '+Number(grid.row)+' 行第 '+Number(grid.col)+' 列'
   const one=x=>'<div'+(x.selected?' class="active"':'')+'><span>'+Number(x.row)+' 行 '+Number(x.col)+' 列</span><b>'+esc(x.text)+'</b></div>'
   const band=(title,list)=>list.length?'<h5>'+title+'</h5>'+list.map(one).join(''):''
-  return '<details class="grid61"><summary>'+name+' · 核对行列</summary>'+
+  return '<details class="table_context"><summary>'+name+' · 核对行列</summary>'+
     band('候选列头',grid.heads)+band('合并行名',grid.inherited)+band('本行原文',grid.cells)+
     (grid.omitted?'<small>仅展示最接近引用位置的 16 个片段</small>':'')+
     '<small>高亮为引用位置。其他内容供对照，不参与回答。</small></details>'
 }
 
 // Read only the graph's plan. An answer may quote one passage for several points.
-function questions62(c){
+function workspaceQuestions(c){
   if(!c || c.origin==='clear')return ''
-  const axes=Array.isArray(c.slots62)?c.slots62.filter(x=>typeof x==='string' && x.trim()):[]
-  const state=[c.edit62?'已改口 · 重新检索':'',c.inherited62?'沿用问点':''].filter(Boolean)
+  const axes=Array.isArray(c.question_facets)?c.question_facets.filter(x=>typeof x==='string' && x.trim()):[]
+  const state=[c.is_correction?'已改口 · 重新检索':'',c.inherited_facets?'沿用问点':''].filter(Boolean)
   if(!state.length && axes.length<2)return ''
   if(axes.length)state.push('问点 '+axes.length+' 项')
   const name=state.join('　·　')
-  if(!axes.length)return '<div class="plan62">'+name+'</div>'
+  if(!axes.length)return '<div class="workspacePlan">'+name+'</div>'
   const items=axes.map(x=>'<li>'+esc(x)+'</li>').join('')
-  return '<details class="plan62"><summary>'+name+'</summary><ol>'+items+'</ol></details>'
+  return '<details class="workspacePlan"><summary>'+name+'</summary><ol>'+items+'</ol></details>'
 }
 
 ;
 
 // 研究工具的导航、编辑、历史边界和提交事件
-const desk64 = {mode:'',q:'',topic:'',notes:[],first:'',second:'',section:'',term:'',offset:0,center:null,cmp:'',hist:'',before:0};
-const panel=$('studio'), edit64=$('edit64');
-const wrap64=(text,fn)=>'<button type="button" data-tool="'+fn+'">'+text+'</button>';
-const ctl64=(label,to,k='',v='',cl='')=>`<button type="button" class="${cl}" data-tool="${to}" ${k?'data-'+k+'="'+esc(v)+'"':''}>${label}</button>`;
-const params64=data=>new URLSearchParams(Object.entries(data).filter(([k,v])=>v!==null&&v!==undefined));
-const get64=(url,data={})=>api(url+'?'+params64(data));
-const D=desk64;
-const bounds64=new Map(), parked64=new Map();
-const ref64=/^回到第([1-9]\d*)轮，$/u;
-const restore64=document.createElement('button');
-restore64.type='button';restore64.dataset.tool='restore64';restore64.hidden=true;
-restore64.textContent='恢复清空前的草稿';
-$('memory').after(restore64);
-function draft64(sid){
+const workspaceDesk = {mode:'',q:'',topic:'',notes:[],first:'',second:'',section:'',term:'',offset:0,center:null,cmp:'',hist:'',before:0};
+const panel=$('studio'), workspaceEdit=$('workspaceEdit');
+const workspaceWrap=(text,fn)=>'<button type="button" data-tool="'+fn+'">'+text+'</button>';
+const workspaceCtl=(label,to,k='',v='',cl='')=>`<button type="button" class="${cl}" data-tool="${to}" ${k?'data-'+k+'="'+esc(v)+'"':''}>${label}</button>`;
+const workspaceParams=data=>new URLSearchParams(Object.entries(data).filter(([k,v])=>v!==null&&v!==undefined));
+const workspaceGet=(url,data={})=>api(url+'?'+workspaceParams(data));
+const D=workspaceDesk;
+const workspaceBounds=new Map(), workspaceParked=new Map();
+const workspaceRef=/^回到第([1-9]\d*)轮，$/u;
+const workspaceRestore=document.createElement('button');
+workspaceRestore.type='button';workspaceRestore.dataset.tool='workspaceRestore';workspaceRestore.hidden=true;
+workspaceRestore.textContent='恢复清空前的草稿';
+$('memory').after(workspaceRestore);
+function workspaceDraft(sid){
   return sid===ui.id?{text:question.value,prefix:question.dataset.prefix}:drafts.get(sid);
 }
-function pin64(sid){
-  const d=draft64(sid);
-  return d?.prefix&&d.text.startsWith(d.prefix)?Number(ref64.exec(d.prefix)?.[1]||0):0;
+function workspacePin(sid){
+  const d=workspaceDraft(sid);
+  return d?.prefix&&d.text.startsWith(d.prefix)?Number(workspaceRef.exec(d.prefix)?.[1]||0):0;
 }
-function updateBounds64(sid,floor,total,submitted=''){
-  const old=bounds64.get(sid);
+function workspaceUpdateBounds(sid,floor,total,submitted=''){
+  const old=workspaceBounds.get(sid);
   if(old&&floor>old.floor){
     // Preserve the user's words separately. Never put an expired follow-up
     // back in the composer without its original scope and without consent.
-    const d=draft64(sid);
-    const text=pin64(sid)?d.text.slice(d.prefix.length):d?.text;
-    if(text?.trim()&&text.trim()!==submitted)parked64.set(sid,text);
+    const d=workspaceDraft(sid);
+    const text=workspacePin(sid)?d.text.slice(d.prefix.length):d?.text;
+    if(text?.trim()&&text.trim()!==submitted)workspaceParked.set(sid,text);
     drafts.delete(sid);
     if(sid===ui.id){question.value='';question.dataset.prefix='';D.hist='';D.before=0}
   }
-  bounds64.set(sid,{floor,total});
-  restore64.hidden=!parked64.has(ui.id);
+  workspaceBounds.set(sid,{floor,total});
+  workspaceRestore.hidden=!workspaceParked.has(ui.id);
 }
 async function api(path,body,signal){
   const page=/^sessions\/([a-f0-9]{32})(?:\?|$)/.exec(path);
-  if(page&&!path.includes('?')&&pin64(page[1]))path+='?pin='+pin64(page[1]);
+  if(page&&!path.includes('?')&&workspacePin(page[1]))path+='?pin='+workspacePin(page[1]);
   if(path==='ask'&&body?.session_id&&ui.runs.length)
     body={...body,expected_turn:ui.runs.at(-1).context.turn};
   const result=await request(path,body,signal);
-  if(page&&Number.isInteger(result.floor))updateBounds64(page[1],result.floor,result.total);
+  if(page&&Number.isInteger(result.floor))workspaceUpdateBounds(page[1],result.floor,result.total);
   if(path==='ask'&&result.context){
     const sid=result.session_id,c=result.context;
-    updateBounds64(sid,c.origin==='clear'?c.turn:bounds64.get(sid)?.floor||0,c.turn,body.question);
+    workspaceUpdateBounds(sid,c.origin==='clear'?c.turn:workspaceBounds.get(sid)?.floor||0,c.turn,body.question);
   }
   return result;
 };
 function memory(){
   renderMemory();
   const latest=ui.runs.at(-1)?.context?.turn||0;
-  if(!selectedRun()&&latest<=(bounds64.get(ui.id)?.floor||0)){
+  if(!selectedRun()&&latest<=(workspaceBounds.get(ui.id)?.floor||0)){
     $('memory').hidden=true;question.placeholder=questionHint();
   }
 };
 function drawTimeline(){
   renderTimeline();
-  const total=bounds64.get(ui.id)?.total||ui.runs.length;
+  const total=workspaceBounds.get(ui.id)?.total||ui.runs.length;
   const p=timeline.querySelector('p');
   p.innerHTML=total>ui.runs.length
-    ?'当前已载入 '+ui.runs.length+' / '+total+' 轮。'+ctl64('搜索全部轮次','allturns')
+    ?'当前已载入 '+ui.runs.length+' / '+total+' 轮。'+workspaceCtl('搜索全部轮次','allturns')
     :'点击问题查看记录。「追问」只在草稿前插入轮次。';
 };
-function resetPage64(){
+function workspaceResetPage(){
   D.mode='';panel.hidden=true;$('content').hidden=false;
   document.querySelectorAll('nav [data-tool]').forEach(b=>b.removeAttribute('aria-current'));
 }
 function view(x=false){
-  resetPage64();renderView(x);$('hubs').hidden=x||!!ui.runs.length;
-  restore64.hidden=!parked64.has(ui.id);
+  workspaceResetPage();renderView(x);$('hubs').hidden=x||!!ui.runs.length;
+  workspaceRestore.hidden=!workspaceParked.has(ui.id);
   syncSaves();
-  $('turn-count').textContent=count(bounds64.get(ui.id)?.total||ui.runs.length);
+  $('turn-count').textContent=count(workspaceBounds.get(ui.id)?.total||ui.runs.length);
 };
 function menu(){
   renderMenu();
@@ -967,7 +976,7 @@ function menu(){
 
 function turnIndex(){
   const out=[];let barrier='';
-  const floor=bounds64.get(ui.id)?.floor||0;
+  const floor=workspaceBounds.get(ui.id)?.floor||0;
   for(let i=ui.runs.length-1;i>=0;i--){
     const r=ui.runs[i],c=r.context||{},n=c.turn;
     const stop=c.origin==='clear'?'已清除上下文':'';
@@ -980,46 +989,46 @@ function turnIndex(){
 function click(b){
   if(ui.busy&&['docs','back','new','place'].includes(b.dataset.act))return;
   if(b.dataset.act==='jump'&&!document.querySelector('article[data-turn="'+Number(b.dataset.n)+'"]')){
-    exclusive(()=>past64(+b.dataset.n,false));return;
+    exclusive(()=>workspacePast(+b.dataset.n,false));return;
   }
   if(b.dataset.act==='refresh'&&D.mode){
-    const mode=D.mode;exclusive(async()=>{await load();await render64(mode)});return;
+    const mode=D.mode;exclusive(async()=>{await load();await workspaceRender(mode)});return;
   }
   return handleClick(b);
 };
 
-function text64(id,title,val,placeholder=''){
-  return `<label class="query64">${title}<input id="${id}" type="search" autocomplete="off" value="${esc(val)}" placeholder="${esc(placeholder)}" maxlength="120"></label>`;
+function workspaceText(id,title,val,placeholder=''){
+  return `<label class="workspaceQuery">${title}<input id="${id}" type="search" autocomplete="off" value="${esc(val)}" placeholder="${esc(placeholder)}" maxlength="120"></label>`;
 }
-function highlight64(str,spans){
+function workspaceHighlight(str,spans){
   if(!spans?.length)return esc(str);
   let at=0,html='';const xs=Array.from(str);
   for(const [a,b]of spans){html+=esc(xs.slice(at,a).join(''))+'<mark>'+esc(xs.slice(a,b).join(''))+'</mark>';at=b}
   return html+esc(xs.slice(at).join(''));
 }
-function excerpt64(r,spans,search=''){
+function workspaceExcerpt(r,spans,search=''){
   if(!r)return '';
   const head=[r.locator,r.path].filter(Boolean).join(' · ');
-  let txt=highlight64(r.text,spans);
+  let txt=workspaceHighlight(r.text,spans);
   if(search.trim()){
     const term=search.trim().split(/\s+/)[0];
     const head=r.text.match(/^第\s*[零〇一二两三四五六七八九十百千万0-9０-９]+\s*条(?:之[零〇一二两三四五六七八九十百千万0-9０-９]+)?/u)?.[0];
     txt=highlight(r.text,head&&articleKey(term)===articleKey(head)?head:term);
   }
-  return `<div class="fragment64 ${r.id===D.center&&D.mode==='browse'?'center64':''}" data-ref64="${r.id}">
+  return `<div class="workspaceFragment ${r.id===D.center&&D.mode==='browse'?'workspaceCenter':''}" data-workspaceRef="${r.id}">
     <small>${esc(head||'片段 '+r.position)}</small><p>${txt}</p>
-    <div class="row64">${saveLink(r.id)}${D.mode==='browse'&&!D.term?'':ctl64('看上下文','locate','row',r.id)}${ctl64('追问','discuss','row',r.id)}</div></div>`;
+    <div class="workspaceRow">${saveLink(r.id)}${D.mode==='browse'&&!D.term?'':workspaceCtl('看上下文','locate','row',r.id)}${workspaceCtl('追问','discuss','row',r.id)}</div></div>`;
 }
-function pager64(result){
+function workspacePager(result){
   const a=result.offset, b=a+result.rows.length;
-  return `<div class="row64 pager64"><span>${result.total?count(a+1)+' – '+count(b):'0'} / ${count(result.total)}</span>
-    ${a?ctl64('上一页','page','offset',Math.max(0,a-24)):''}${b<result.total?ctl64('下一页','page','offset',b):''}</div>`;
+  return `<div class="workspaceRow workspacePager"><span>${result.total?count(a+1)+' – '+count(b):'0'} / ${count(result.total)}</span>
+    ${a?workspaceCtl('上一页','page','offset',Math.max(0,a-24)):''}${b<result.total?workspaceCtl('下一页','page','offset',b):''}</div>`;
 }
 
-async function past64(n,resume){
+async function workspacePast(n,resume){
   let runs=ui.runs;
   if(!runs.find(r=>r.context?.turn===n)){
-    const data=await get64('sessions/'+encodeURIComponent(ui.id),{before:n+1});
+    const data=await workspaceGet('sessions/'+encodeURIComponent(ui.id),{before:n+1});
     const map=new Map([...data.runs,...ui.runs].map(r=>[r.context.turn,r]));
     runs=Array.from(map.values()).sort((a,b)=>a.context.turn-b.context.turn);
     session(ui.id,runs);
@@ -1036,43 +1045,43 @@ async function past64(n,resume){
   }
   revealTurn(target,!resume);
 }
-let modal64;
-function editor64(title,html,save,callback){
+let workspaceModal;
+function workspaceEditor(title,html,save,callback){
   $('editBody').innerHTML='<h2 id="editTitle">'+esc(title)+'</h2>'+html;
-  $('save64').textContent=save;$('editWarning').textContent='';modal64=callback;
-  edit64.showModal();edit64.scrollTop=0;
-  edit64.querySelector('input,textarea')?.focus({preventScroll:true});
+  $('workspaceSave').textContent=save;$('editWarning').textContent='';workspaceModal=callback;
+  workspaceEdit.showModal();workspaceEdit.scrollTop=0;
+  workspaceEdit.querySelector('input,textarea')?.focus({preventScroll:true});
 }
 
 $('noteForm').addEventListener('submit',async e=>{
-  e.preventDefault();if($('save64').disabled)return;
-  $('save64').disabled=true;$('editWarning').textContent='';
-  try{const msg=await modal64();edit64.close();if(msg)notify(msg)}catch(e){$('editWarning').textContent=e.message}finally{$('save64').disabled=false}
+  e.preventDefault();if($('workspaceSave').disabled)return;
+  $('workspaceSave').disabled=true;$('editWarning').textContent='';
+  try{const msg=await workspaceModal();workspaceEdit.close();if(msg)notify(msg)}catch(e){$('editWarning').textContent=e.message}finally{$('workspaceSave').disabled=false}
 });
 
 panel.addEventListener('submit',e=>{
-  if(!['lookup64','filter64','past64'].includes(e.target.id))return;
+  if(!['workspaceLookup','workspaceFilter','workspacePast'].includes(e.target.id))return;
   e.preventDefault();
-  if(e.target.id==='lookup64'){D.term=$('term64').value.trim();D.center=null;D.offset=0}
-  if(e.target.id==='filter64'){D.q=$('noteQ').value;D.topic=$('topic64').value}
-  if(e.target.id==='past64'){D.hist=$('pastQ').value;D.before=0}
-  exclusive(()=>render64(D.mode));
+  if(e.target.id==='workspaceLookup'){D.term=$('workspaceTerm').value.trim();D.center=null;D.offset=0}
+  if(e.target.id==='workspaceFilter'){D.q=$('noteQ').value;D.topic=$('workspaceTopic').value}
+  if(e.target.id==='workspacePast'){D.hist=$('pastQ').value;D.before=0}
+  exclusive(()=>workspaceRender(D.mode));
 });
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-tool]');
   if(!b||b.disabled)return;
   const {tool,mode,row,n,i,fmt}=b.dataset;
-  if(tool==='abort'){if(!$('save64').disabled)edit64.close();return}
+  if(tool==='abort'){if(!$('workspaceSave').disabled)workspaceEdit.close();return}
   exclusive(async()=>{
     if(tool==='allturns'){
       D.hist=$('turn-search').value.trim().slice(0,120);D.before=0;
-      timeline.close();return render64('mem')
+      timeline.close();return workspaceRender('mem')
     }
-    if(tool==='restore64'){
+    if(tool==='workspaceRestore'){
       if(question.value.trim())return notify('请先处理输入框里的草稿。');
-      const saved=parked64.get(ui.id);
+      const saved=workspaceParked.get(ui.id);
       if(saved&&writeDraft('',saved)){
-        parked64.delete(ui.id);restore64.hidden=true;
+        workspaceParked.delete(ui.id);workspaceRestore.hidden=true;
         notify('已恢复草稿。请核对文件和条件后再发送。');
       }
       return;
@@ -1083,74 +1092,74 @@ document.addEventListener('click',e=>{
     if(tool==='moreDocs')return listDocs(true);
     if(tool==='pickRead')return showBook(b.dataset.p);
     if(tool==='chooseStudy')return showBook('');
-    if(tool==='pickPair'){window.compare682.reset(b.dataset.p);return render64('compare')}
-    if(tool==='resetNotes'){D.q=D.topic='';return render64('notes')}
-    if(tool==='fromNote'){if(reader.open)reader.close();D.q=D.topic='';return render64('notes')}
-    if(tool==='reloadNote'){edit64.close();return collect64(+row)}
-    if(tool==='addNote'){edit64.close();return collect64(+row,null,true)}
+    if(tool==='pickPair'){window.compare.reset(b.dataset.p);return workspaceRender('compare')}
+    if(tool==='resetNotes'){D.q=D.topic='';return workspaceRender('notes')}
+    if(tool==='fromNote'){if(reader.open)reader.close();D.q=D.topic='';return workspaceRender('notes')}
+    if(tool==='reloadNote'){workspaceEdit.close();return workspaceCollect(+row)}
+    if(tool==='addNote'){workspaceEdit.close();return workspaceCollect(+row,null,true)}
     if(tool==='toSession'){
       const sid=ui.sessions[+i]?.id;
-      if(sid){session(sid,(await api('sessions/'+sid)).runs); D.hist='';D.before=0;return render64('mem')}
+      if(sid){session(sid,(await api('sessions/'+sid)).runs); D.hist='';D.before=0;return workspaceRender('mem')}
     }
-    if(tool==='moreMem'){D.before=0;D.hist='';return render64('mem')}
+    if(tool==='moreMem'){D.before=0;D.hist='';return workspaceRender('mem')}
     if(tool==='enableSearch'){
       view();question.focus();return
     }
 
     if(tool==='home'){view();if(!mobile.matches)question.focus({preventScroll:true});return}
-    if(tool==='nickname')return editor64('设置会话简称','<p>'+esc(b.dataset.p)+'</p><label>简称<input id="nickname64" autocomplete="off" maxlength="12" minlength="2" required placeholder="本会话内使用，2 到 12 个字"></label>','保存',async()=>{
-      await api('alias',{sid:ui.id,action:'save',project:b.dataset.p,name:$('nickname64').value.trim()});await render64('mem')
+    if(tool==='nickname')return workspaceEditor('设置会话简称','<p>'+esc(b.dataset.p)+'</p><label>简称<input id="workspaceNickname" autocomplete="off" maxlength="12" minlength="2" required placeholder="本会话内使用，2 到 12 个字"></label>','保存',async()=>{
+      await api('alias',{sid:ui.id,action:'save',project:b.dataset.p,name:$('workspaceNickname').value.trim()});await workspaceRender('mem')
     });
-    if(tool==='forget'){await api('alias',{sid:ui.id,action:'remove',project:b.dataset.p,name:b.dataset.k});return render64('mem')}
-    if(tool==='recent'){const sid=ui.sessions[0].id;session(sid,(await api('sessions/'+sid)).runs);return render64('mem')}
-    if(tool==='collect')return collect64(+row);
+    if(tool==='forget'){await api('alias',{sid:ui.id,action:'remove',project:b.dataset.p,name:b.dataset.k});return workspaceRender('mem')}
+    if(tool==='recent'){const sid=ui.sessions[0].id;session(sid,(await api('sessions/'+sid)).runs);return workspaceRender('mem')}
+    if(tool==='collect')return workspaceCollect(+row);
     if(tool==='locate'||tool==='chapter'){
-      const r=await get64('row',{id:row});
-      D.section=r.doc.key;D.center=r.id;D.term='';D.offset=0;return render64('browse')
+      const r=await workspaceGet('row',{id:row});
+      D.section=r.doc.key;D.center=r.id;D.term='';D.offset=0;return workspaceRender('browse')
     }
     if(tool==='whole'||tool==='page'){
       if(tool==='whole')D.term='';D.offset=Number(b.dataset.offset||0);D.center=null;
-      return render64('browse')
+      return workspaceRender('browse')
     }
-    if(tool==='comparethis'){window.compare682.reset(D.section);return render64('compare')}
+    if(tool==='comparethis'){window.compare.reset(D.section);return workspaceRender('compare')}
     if(tool==='fileask')return selectDoc(docIndex(D.section));
     if(tool==='discuss'){
-      const r=tool==='discuss'?await get64('row',{id:row}):null;
+      const r=tool==='discuss'?await workspaceGet('row',{id:row}):null;
       const pref='《'+(r?.doc.key||D.section)+'》'+(r?.article||(r?'关于“'+Array.from(r.text).slice(0,32).join('')+'”，':''));
       view();writeDraft(pref,unprefixedDraft());return
     }
-    if(tool==='edit')return collect64(D.notes[i].row.id,D.notes[i]);
-    if(tool==='remove')return editor64('移除笔记','<p>'+esc(D.notes[i].row.doc.title)+'</p><p>将移除这条摘录及注释，保留原文和会话。</p>','确认移除',async()=>{
-      const n=D.notes[i];await api('notes',{action:'remove',id:n.id,expected:n.updated_at});await refreshSummary();if(!D.topics.includes(D.topic))D.topic='';await render64('notes')
+    if(tool==='edit')return workspaceCollect(D.notes[i].row.id,D.notes[i]);
+    if(tool==='remove')return workspaceEditor('移除笔记','<p>'+esc(D.notes[i].row.doc.title)+'</p><p>将移除这条摘录及注释，保留原文和会话。</p>','确认移除',async()=>{
+      const n=D.notes[i];await api('notes',{action:'remove',id:n.id,expected:n.updated_at});await refreshSummary();if(!D.topics.includes(D.topic))D.topic='';await workspaceRender('notes')
     });
     if(tool==='export'){
-      const res=await fetch('/api/export?'+params64({fmt,q:D.q,topic:D.topic}));
+      const res=await fetch('/api/export?'+workspaceParams({fmt,q:D.q,topic:D.topic}));
       if(!res.ok)throw Error((await res.json()).error);
       const url=URL.createObjectURL(await res.blob()),a=document.createElement('a');
       a.download='章衡-证据摘录.'+fmt;a.href=url;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);return
     }
-    if(tool==='earlier'){D.before=Number(n);return render64('mem')}
-    if(tool==='resume64'||tool==='past')return past64(Number(n),tool==='resume64');
-    if(tool==='rename')return editor64('重命名会话','<label>标题<input id="chatTitle" maxlength="60" required value="'+esc(ui.sessions.find(s=>s.id===ui.id)?.title)+'"></label>','保存',async()=>{
-      ui.sessions=(await api('rename',{sid:ui.id,title:$('chatTitle').value})).sessions;menu();await render64('mem')
+    if(tool==='earlier'){D.before=Number(n);return workspaceRender('mem')}
+    if(tool==='workspaceResume'||tool==='past')return workspacePast(Number(n),tool==='workspaceResume');
+    if(tool==='rename')return workspaceEditor('重命名会话','<label>标题<input id="chatTitle" maxlength="60" required value="'+esc(ui.sessions.find(s=>s.id===ui.id)?.title)+'"></label>','保存',async()=>{
+      ui.sessions=(await api('rename',{sid:ui.id,title:$('chatTitle').value})).sessions;menu();await workspaceRender('mem')
     });
-    if(tool==='clear64')return confirmClear()
-    if(tool==='delete64')return editor64('删除本机会话','<p>将删除本次对话、记忆、摘要与历史索引，无法撤销。独立保存的证据笔记会保留。</p>','确认删除',async()=>{
+    if(tool==='workspaceClear')return confirmClear()
+    if(tool==='workspaceDelete')return workspaceEditor('删除本机会话','<p>将删除本次对话、记忆、摘要与历史索引，无法撤销。独立保存的证据笔记会保留。</p>','确认删除',async()=>{
       const key=ui.id;ui.sessions=(await api('delete',{sid:key})).sessions;session('',[]);drafts.delete(key);
-      bounds64.delete(key);parked64.delete(key);D.hist='';D.before=0;
+      workspaceBounds.delete(key);workspaceParked.delete(key);D.hist='';D.before=0;
     });
   });
 });
 
-function evidence67(r){
-  const c=r.context||{}, g=c.grid67;
-  if(!g && !c.ref67 && !c.encoding67)return '';
-  const path=({'matrix':'表格行列','extract':'多项原文','legacy':'常规原文','direct':'本地查阅'})[c.encoding67]||'取证';
+function workspaceEvidence(r){
+  const c=r.context||{}, g=c.table_focus;
+  if(!g && !c.reference_turn && !c.evidence_format)return '';
+  const path=({'matrix':'表格行列','extract':'多项原文','legacy':'常规原文','direct':'本地查阅'})[c.evidence_format]||'取证';
   const meta=[path];
-  if(c.ref67)meta.push('可回指第 '+Number(c.ref67)+' 轮提问');
+  if(c.reference_turn)meta.push('可回指第 '+Number(c.reference_turn)+' 轮提问');
   if(r.model_calls===2)meta.push('已扩大范围复核');
-  if(!g||r.status!=='answered')return '<div class="inspect64">'+esc(meta.join(' · '))+'</div>';
-  return '<details class="inspect64"><summary>'+esc(meta.join(' · '))+' · 查看行列依据</summary><div>表内行号 '+esc(g.rows.join('、'))+'　列号 '+esc(g.cols.join('、'))+'</div><div>行标题　'+esc(g.labels.join(' / '))+'</div><div>列标题　'+esc(g.headers.join(' / '))+'</div><small>按本次工作表坐标展示。每项数值与引文以回答中的对应项为准。</small></details>';
+  if(!g||r.status!=='answered')return '<div class="workspaceInspect">'+esc(meta.join(' · '))+'</div>';
+  return '<details class="workspaceInspect"><summary>'+esc(meta.join(' · '))+' · 查看行列依据</summary><div>表内行号 '+esc(g.rows.join('、'))+'　列号 '+esc(g.cols.join('、'))+'</div><div>行标题　'+esc(g.labels.join(' / '))+'</div><div>列标题　'+esc(g.headers.join(' / '))+'</div><small>按本次工作表坐标展示。每项数值与引文以回答中的对应项为准。</small></details>';
 }
 
 ;
@@ -1165,7 +1174,7 @@ function lastTab(){try{return sessionStorage.getItem('zh.active')}catch{return '
 function activeFile(){
   const r=selectedRun() || ui.runs.at(-1),c=r?.context;
   if(c?.origin==='clear')return '';
-  const key=c?.file65?.retained682 || (c?.origin!=='none'&&c?.origin!=='clarify'?c?.project:'');
+  const key=c?.scope_decision?.retained_project || (c?.origin!=='none'&&c?.origin!=='clarify'?c?.project:'');
   return key&&docIndex(key)>=0?key:'';
 }
 async function selectDoc(i,command){
@@ -1197,7 +1206,7 @@ function searchFiles(query,group=''){
 function quickLinks() {
   const sample = ui.docs.slice(0, 3);
   $('quickStart').innerHTML = '<small>试着打开</small>' + sample.map((doc, i) =>
-    ctl64(esc(titleOf(doc)), 'selectDoc', 'i', i)).join('');
+    workspaceCtl(esc(titleOf(doc)), 'selectDoc', 'i', i)).join('');
   $('quickStart').hidden = ui.library || !!ui.runs.length || !sample.length;
 }
 function listDocs(more=false){
@@ -1209,56 +1218,56 @@ function listDocs(more=false){
     const meta=[d.group,d.id, count(d.count)+' 个片段'].filter(Boolean).join(' · ');
     return `<div class="doc-row">
       <button class="filename" data-tool="selectDoc" data-i="${i}" title="选择并查看目录">${icon('file')}<span><b>${esc(titleOf(d))}</b><small>${esc(meta)}</small></span></button>
-      ${ctl64(icon('book')+'研读','pickRead','p',d.project)}
-      ${ctl64('选定'+icon('right'),'selectDoc','i',i,'insert')}</div>`;
-  }).join('')+(D.shown<results.length?ctl64('加载更多文件','moreDocs','','','more682'):'')||'<p class="empty">没有匹配的文件。试试缩短名称，或切换到全部分组。</p>';
+      ${workspaceCtl(icon('book')+'研读','pickRead','p',d.project)}
+      ${workspaceCtl('选定'+icon('right'),'selectDoc','i',i,'insert')}</div>`;
+  }).join('')+(D.shown<results.length?workspaceCtl('加载更多文件','moreDocs','','','workspaceMore'):'')||'<p class="empty">没有匹配的文件。试试缩短名称，或切换到全部分组。</p>';
 }
 function overviewCard(card){
   const {doc,excerpt,outline,total}=card;
   const i=docIndex(doc.key),meta=[card.sections?card.sections+' 个章节':'',card.articles?'识别到 '+card.articles+' 条':'',count(doc.count)+' 个片段'].filter(Boolean).join(' · ');
   const gaps=card.gaps||[];
-  const gapInfo=gaps.length?'<p class="gap682">收录目录的条号不连续（'+gaps.map(([a,b])=>'第'+Number(a)+'条后为第'+Number(b)+'条').join('、')+'），请核对原件。</p>':'';
-  const link=x=>ctl64(esc(x.title)+icon('right'),'chapter','row',x.id,'depth'+Math.min(4,Number(x.level)||1));
+  const gapInfo=gaps.length?'<p class="workspaceGap">收录目录的条号不连续（'+gaps.map(([a,b])=>'第'+Number(a)+'条后为第'+Number(b)+'条').join('、')+'），请核对原件。</p>':'';
+  const link=x=>workspaceCtl(esc(x.title)+icon('right'),'chapter','row',x.id,'depth'+Math.min(4,Number(x.level)||1));
   const visible=outline.length<=6?outline.length:4,rest=outline.slice(visible);
-  return `<section class="overview682">
+  return `<section class="overview">
     <div class="bookName">${icon('book')}<div><h3>${esc(doc.title)}</h3><small>${esc(meta)}</small></div></div>
-    ${excerpt?`<div class="lead682"><span>原文摘录</span> ${esc(excerpt.text)} ${reference(1)} ${saveLink(excerpt.id)}</div>`:''}
+    ${excerpt?`<div class="workspaceLead"><span>原文摘录</span> ${esc(excerpt.text)} ${reference(1)} ${saveLink(excerpt.id)}</div>`:''}
     ${gapInfo}
     <div class="tocTitle">${card.outlineType==='rows'?'表格行预览':card.outlineType==='preview'?'正文导航':'目录'}<small>${count(total)} 项</small></div>
-    <div class="jump682">${outline.slice(0,visible).map(link).join('')}</div>
-    ${rest.length?`<details><summary>展开其余 ${rest.length} 项${icon('down')}</summary><div class="jump682">${rest.map(link).join('')}</div></details>`:''}
-    <div class="row64">${ctl64(icon('book')+(total>outline.length?'查看完整目录':'研读全文'),'pickRead','p',doc.key)}
-       ${ctl64(icon('split')+'加入对照','pickPair','p',doc.key)}
+    <div class="workspaceJump">${outline.slice(0,visible).map(link).join('')}</div>
+    ${rest.length?`<details><summary>展开其余 ${rest.length} 项${icon('down')}</summary><div class="workspaceJump">${rest.map(link).join('')}</div></details>`:''}
+    <div class="workspaceRow">${workspaceCtl(icon('book')+(total>outline.length?'查看完整目录':'研读全文'),'pickRead','p',doc.key)}
+       ${workspaceCtl(icon('split')+'加入对照','pickPair','p',doc.key)}
        <small>直接在下方追问，无需重复文件名</small></div></section>`;
 }
 function turn(r,i){
-  const refs=citations(r), c=r.context||{}, card=r.status==='answered'&&c.overview682;
+  const refs=citations(r), c=r.context||{}, card=r.status==='answered'&&c.overview;
   const reset=c.origin==='clear', num=Number(c.turn)||i+1;
-  const choices=(c.choices682||[]).map((d,j)=>`<button type="button" data-tool="useChoice" data-p="${esc(d.key)}" data-cmd="${esc(d.command)}">${j+1}. ${esc(d.title)}<small>${esc(d.code)}</small>${icon('right')}</button>`).join('');
+  const choices=(c.document_choices||[]).map((d,j)=>`<button type="button" data-tool="useChoice" data-p="${esc(d.key)}" data-cmd="${esc(d.command)}">${j+1}. ${esc(d.title)}<small>${esc(d.code)}</small>${icon('right')}</button>`).join('');
   const group=!card&&refs.size&&sourceGroups(r,refs);
   const details=Array.from(refs,([n,v])=>`<div class="refLine">
       <button data-act="evidence" data-n="${n}"><b>[${n}]</b> ${esc([v.project||v.source,v.locator].filter(Boolean).join(' · '))}</button>
       ${saveLink(v.id)}</div>`).join('');
-  const debug=c.recall64;
-  const related=(c.related682||[]).map(item=>ctl64(icon('book')+'核对'+esc(item.article),'chapter','row',item.id)).join('');
-  const priorTitle=r.status==='clarify'&&!c.choices682&&!reset?ui.docs.findIndex(d=>d.project===r.question.trim()):-1;
-  const recovery=priorTitle>=0?ctl64(icon('book')+'打开文件和目录','selectDoc','i',priorTitle):
-    ['abstained','invalid'].includes(r.status)&&docIndex(c.project)>=0?ctl64(icon('search')+'在这份文件中查原文','pickRead','p',c.project):'';
+  const debug=c.recall;
+  const related=(c.related_articles||[]).map(item=>workspaceCtl(icon('book')+'核对'+esc(item.article),'chapter','row',item.id)).join('');
+  const priorTitle=r.status==='clarify'&&!c.document_choices&&!reset?ui.docs.findIndex(d=>d.project===r.question.trim()):-1;
+  const recovery=priorTitle>=0?workspaceCtl(icon('book')+'打开文件和目录','selectDoc','i',priorTitle):
+    ['abstained','invalid'].includes(r.status)&&docIndex(c.project)>=0?workspaceCtl(icon('search')+'在这份文件中查原文','pickRead','p',c.project):'';
   const info=debug?`<p>${debug.ref?'定位到第 '+Number(debug.ref)+' 轮 · ':''}${debug.reset?'已重置条件 · ':''}主题提示 ${Number(debug.historyChars)||0} / ${Number(debug.budget)||0} 字</p>`:'';
-  const fallback=!card&&!group&&refs.size?`<div class="row64 directSave">${Array.from(refs,([n,v])=>saveLink(v.id,refs.size>1?' ['+n+']':'')).join('')}</div>`:'';
+  const fallback=!card&&!group&&refs.size?`<div class="workspaceRow directSave">${Array.from(refs,([n,v])=>saveLink(v.id,refs.size>1?' ['+n+']':'')).join('')}</div>`:'';
   return `<article data-index="${i}" data-turn="${num}" tabindex="-1">
     ${reset?'<div class="reset">已清除上下文，之前的记录仅供查看</div>':''}
     <div class="q">${esc(card&&/^打开文件编号/.test(r.question)?card.doc.title:r.question)}</div>
     <div class="byline"><img src="/mark.svg" width="25" height="25" alt=""><strong>章衡</strong>
       <span>第 ${num} 轮</span><span class="${reset||r.status==='answered'?'ok':'warn'}">${card?'已选定文件':reset?'已清除':esc(labels[r.status]||r.status)}</span>
       <small class="end">${elapsed(r.elapsed_ms)}</small></div>
-    ${card?overviewCard(card):`<div class="answer">${sourceView(r,refs)}</div>${choices?'<div class="choices682">'+choices+'</div>':''}${fallback}`}
+    ${card?overviewCard(card):`<div class="answer">${sourceView(r,refs)}</div>${choices?'<div class="document_choices">'+choices+'</div>':''}${fallback}`}
     ${r.status==='invalid'&&recovery?'<small>可以先查原文，或直接输入条号继续核对。</small>':''}
-    ${related||recovery?'<div class="row64 directSave">'+related+recovery+'</div>':''}
-    <div class="bottom682">
+    ${related||recovery?'<div class="workspaceRow directSave">'+related+recovery+'</div>':''}
+    <div class="workspaceBottom">
       ${refs.size&&!card?`<details class="sources"><summary>${icon('book')}原文依据 · ${refs.size}${icon('down')}</summary>${details}</details>`:''}
-      <details class="process682"><summary>${icon('trace')}处理详情${icon('down')}</summary><div class="inside682">
-        ${context(c)}${questions62(c)}${evidence67(r)}${info}${trace(r)}
+      <details class="workspaceProcess"><summary>${icon('trace')}处理详情${icon('down')}</summary><div class="workspaceInside">
+        ${context(c)}${workspaceQuestions(c)}${workspaceEvidence(r)}${info}${trace(r)}
       </div></details>
       <button data-act="copy" class="end" aria-label="复制回答" title="复制回答">${icon('copy')}</button>
     </div></article>`;
@@ -1266,18 +1275,18 @@ function turn(r,i){
 function activeStudy(key){
   D.section=key;D.term='';D.center=null;D.offset=0;
 }
-function showBook(key){activeStudy(key);return render64('browse')}
+function showBook(key){activeStudy(key);return workspaceRender('browse')}
 function bookHits(term){
   const hits=searchFiles(term);
-  return hits.slice(0,24).map(i=>ctl64(icon('file')+esc(titleOf(ui.docs[i]))+'<small>'+esc(ui.docs[i].id)+'</small>'+icon('right'),'pickRead','p',ui.docs[i].project)).join('')||'<p class="empty">没有匹配文件，试试标题中的几个字。</p>';
+  return hits.slice(0,24).map(i=>workspaceCtl(icon('file')+esc(titleOf(ui.docs[i]))+'<small>'+esc(ui.docs[i].id)+'</small>'+icon('right'),'pickRead','p',ui.docs[i].project)).join('')||'<p class="empty">没有匹配文件，试试标题中的几个字。</p>';
 }
 function bookChooser(){
-  return `<section class="box64 bookPick"><h3>先选一份文件</h3><label>查找文件<input id="chooseDocTerm" type="search" placeholder="输入标题关键词或编号" maxlength="120"></label><div id="bookHits">${bookHits('')}</div></section>`;
+  return `<section class="workspaceBox bookPick"><h3>先选一份文件</h3><label>查找文件<input id="chooseDocTerm" type="search" placeholder="输入标题关键词或编号" maxlength="120"></label><div id="bookHits">${bookHits('')}</div></section>`;
 }
 function studyOutline(items){
   const link=(o,chap=false)=>{
     const label=o.title.length>32?o.title.slice(0,31)+'…':o.title;
-    return ctl64(esc(chap?'定位本章':label),'chapter','row',o.id,'depth'+Math.min(o.level,4)+(o.id===D.center?' chosen':''));
+    return workspaceCtl(esc(chap?'定位本章':label),'chapter','row',o.id,'depth'+Math.min(o.level,4)+(o.id===D.center?' chosen':''));
   };
   const sections=[],pre=[];
   for(const item of items){
@@ -1293,16 +1302,16 @@ function studyOutline(items){
     return '<details '+(open?'open':'')+'><summary>'+esc(item.title)+icon('down')+'</summary>'+link(item,true)+children.map(o=>link(o)).join('')+'</details>';
   }).join('');
 }
-async function browse64(){
+async function workspaceBrowse(){
   if(!D.section)return bookChooser();
-  const res=await get64('browse',{key:D.section,q:D.term,offset:D.offset,center:D.center});
+  const res=await workspaceGet('browse',{key:D.section,q:D.term,offset:D.offset,center:D.center});
   const menu=studyOutline(res.outline);
-  const pages=pager64(res);
-  return `<div class="box64 studyHead"><div class="row64"><h3>${esc(res.doc.title)}</h3>${ctl64(icon('swap')+'换文件','chooseStudy')}</div>
-      <form id="lookup64" class="search64">${text64('term64','正文或条号',D.term,'输入第 19 条或关键词')}<button class="solid">检索原文</button>${D.term||D.center!==null?ctl64('返回全文','whole'):''}</form>
-      <div class="row64 foot64"><span>${count(res.doc.count)} 个片段</span>${ctl64(icon('split')+'加入对照','comparethis')}${ctl64(icon('chat')+'选定并提问','fileask')}</div></div>
-    <div class="reader64"><aside class="toc64"><b>目录 · ${res.outline.length}</b>${menu||'<p>未识别到目录，可直接检索正文。</p>'}</aside><div class="body64">
-    ${pages}${res.rows.map(r=>excerpt64(r,null,D.term)).join('')||'<p class="blank64">正文中没有匹配结果。试试缩短关键词或返回全文。</p>'}${res.rows.length>3?pages:''}</div></div>`;
+  const pages=workspacePager(res);
+  return `<div class="workspaceBox studyHead"><div class="workspaceRow"><h3>${esc(res.doc.title)}</h3>${workspaceCtl(icon('swap')+'换文件','chooseStudy')}</div>
+      <form id="workspaceLookup" class="workspaceSearch">${workspaceText('workspaceTerm','正文或条号',D.term,'输入第 19 条或关键词')}<button class="solid">检索原文</button>${D.term||D.center!==null?workspaceCtl('返回全文','whole'):''}</form>
+      <div class="workspaceRow workspaceFoot"><span>${count(res.doc.count)} 个片段</span>${workspaceCtl(icon('split')+'加入对照','comparethis')}${workspaceCtl(icon('chat')+'选定并提问','fileask')}</div></div>
+    <div class="workspaceReader"><aside class="workspaceToc"><b>目录 · ${res.outline.length}</b>${menu||'<p>未识别到目录，可直接检索正文。</p>'}</aside><div class="workspaceBody">
+    ${pages}${res.rows.map(r=>workspaceExcerpt(r,null,D.term)).join('')||'<p class="workspaceBlank">正文中没有匹配结果。试试缩短关键词或返回全文。</p>'}${res.rows.length>3?pages:''}</div></div>`;
 }
 function saveLink(id,suffix=''){
   if(!Number.isSafeInteger(id))return '';
@@ -1328,26 +1337,26 @@ function applySummary(data){
   syncSaves();
 }
 async function refreshSummary(){applySummary(await api('note-summary'))}
-async function collect64(id,existing=null,another=false){
+async function workspaceCollect(id,existing=null,another=false){
   if(!existing){
     await refreshSummary();
     if(D.saved.has(id)&&!another){
-      const records=(await get64('notes',{q:id})).items.filter(x=>x.row_id===id);
+      const records=(await workspaceGet('notes',{q:id})).items.filter(x=>x.row_id===id);
       existing=records[0];
     }
   }
-  const r=existing?.row||await get64('row',{id});
+  const r=existing?.row||await workspaceGet('row',{id});
   const value=existing?.topic??'';
-  editor64(existing?'编辑证据笔记':'存到证据笔记',`<small>${esc(r.doc.title)} · ${esc(r.locator)}</small>
+  workspaceEditor(existing?'编辑证据笔记':'存到证据笔记',`<small>${esc(r.doc.title)} · ${esc(r.locator)}</small>
     <blockquote>${esc(r.text)}</blockquote>
-    <label>主题（可选）<input id="nt" maxlength="80" list="topics64" value="${esc(value)}" placeholder="选择已有主题或新建"></label>
-    <datalist id="topics64">${(D.topics||[]).map(t=>'<option>'+esc(t)+'</option>').join('')}</datalist>
+    <label>主题（可选）<input id="nt" maxlength="80" list="workspaceTopics" value="${esc(value)}" placeholder="选择已有主题或新建"></label>
+    <datalist id="workspaceTopics">${(D.topics||[]).map(t=>'<option>'+esc(t)+'</option>').join('')}</datalist>
     <label>我的注释（可选）<textarea id="nn" rows="3" maxlength="4000" placeholder="写下疑问或核对结论，仅保存在本机">${esc(existing?.note||'')}</textarea></label>
-    ${existing?ctl64('另存到其他主题','addNote','row',r.id):''}`,'保存笔记',async()=>{
+    ${existing?workspaceCtl('另存到其他主题','addNote','row',r.id):''}`,'保存笔记',async()=>{
     const v={topic:$('nt').value,note:$('nn').value};
     await api('notes',existing?{action:'edit',id:existing.id,expected:existing.updated_at,...v}:{action:'add',row:r.id,...v});
     await refreshSummary();
-    if(D.mode==='notes'){if(!D.topics.includes(D.topic))D.topic='';await render64('notes')}
+    if(D.mode==='notes'){if(!D.topics.includes(D.topic))D.topic='';await workspaceRender('notes')}
     notify('已保存到证据笔记');
     $('toast').append(Object.assign(document.createElement('button'),{textContent:'查看笔记'}));
     $('toast').lastChild.dataset.tool='fromNote';
@@ -1355,23 +1364,23 @@ async function collect64(id,existing=null,another=false){
 }
 function confirmClear(){
   const mem=D.mode==='mem';
-  editor64('清除当前上下文？','<p>后续提问将不再沿用此前的文件、条件和简称。会话记录和证据笔记仍可查看。</p>','确认清除',async()=>{
-    await exclusive(async()=>{await ask(true);if(mem)await render64('mem')});
+  workspaceEditor('清除当前上下文？','<p>后续提问将不再沿用此前的文件、条件和简称。会话记录和证据笔记仍可查看。</p>','确认清除',async()=>{
+    await exclusive(async()=>{await ask(true);if(mem)await workspaceRender('mem')});
   });
 }
-async function notes64(){
-  const [data]=await Promise.all([get64('notes',{q:D.q,topic:D.topic}),refreshSummary()]);
+async function workspaceNotes(){
+  const [data]=await Promise.all([workspaceGet('notes',{q:D.q,topic:D.topic}),refreshSummary()]);
   D.notes=data.items;
-  const filter=`<form id="filter64" class="search64">${text64('noteQ','搜索笔记',D.q,'文件、原文或注释')}
-     <label>主题<select id="topic64"><option value="">全部主题</option>${data.topics.map(x=>`<option ${x===D.topic?'selected':''}>${esc(x)}</option>`).join('')}</select></label>
-     <button class="solid">筛选</button>${D.q||D.topic?ctl64('重置','resetNotes'):''}</form>`;
-  if(!data.total)return `<section class="blank64 emptyPane">${icon('bookmark')}<h3>把有用的原文存到这里</h3><p>在回答、研读或对照里，点引文旁的「存到笔记」。你可以按主题收藏，加上自己的注释，再导出 Word。</p><div class="row64">${ctl64('去研读原文','open','mode','browse','solid')}${ctl64(ui.id?'返回对话':'开始提问','home')}</div></section>`;
-  return `<section class="box64 notesTop">${filter}<div class="row64 foot64"><span>显示 ${count(data.count)} / ${count(data.total)} 条 · 仅导出筛选结果</span>
-    ${data.count?ctl64('导出 HTML','export','fmt','html')+ctl64('导出 Word','export','fmt','docx','solid'):''}</div></section>
-    ${D.notes.map((n,i)=>`<section class="box64 record64"><div class="row64"><b class="tag682">${esc(n.topic||'未分组')}</b><small>${esc(n.row.locator)}${n.stale?' · 已失效':''}</small>
-     ${ctl64('编辑笔记','edit','i',i,'end')}</div><h3>${esc(n.row.doc.title)}</h3>
+  const filter=`<form id="workspaceFilter" class="workspaceSearch">${workspaceText('noteQ','搜索笔记',D.q,'文件、原文或注释')}
+     <label>主题<select id="workspaceTopic"><option value="">全部主题</option>${data.topics.map(x=>`<option ${x===D.topic?'selected':''}>${esc(x)}</option>`).join('')}</select></label>
+     <button class="solid">筛选</button>${D.q||D.topic?workspaceCtl('重置','resetNotes'):''}</form>`;
+  if(!data.total)return `<section class="workspaceBlank emptyPane">${icon('bookmark')}<h3>把有用的原文存到这里</h3><p>在回答、研读或对照里，点引文旁的「存到笔记」。你可以按主题收藏，加上自己的注释，再导出 Word。</p><div class="workspaceRow">${workspaceCtl('去研读原文','open','mode','browse','solid')}${workspaceCtl(ui.id?'返回对话':'开始提问','home')}</div></section>`;
+  return `<section class="workspaceBox notesTop">${filter}<div class="workspaceRow workspaceFoot"><span>显示 ${count(data.count)} / ${count(data.total)} 条 · 仅导出筛选结果</span>
+    ${data.count?workspaceCtl('导出 HTML','export','fmt','html')+workspaceCtl('导出 Word','export','fmt','docx','solid'):''}</div></section>
+    ${D.notes.map((n,i)=>`<section class="workspaceBox workspaceRecord"><div class="workspaceRow"><b class="workspaceTag">${esc(n.topic||'未分组')}</b><small>${esc(n.row.locator)}${n.stale?' · 已失效':''}</small>
+     ${workspaceCtl('编辑笔记','edit','i',i,'end')}</div><h3>${esc(n.row.doc.title)}</h3>
      <blockquote>${esc(n.row.text)}</blockquote>${n.note?'<p>'+esc(n.note)+'</p>':''}
-     <div class="row64">${n.stale?'':ctl64(icon('book')+'查看原文','locate','row',n.row.id)+ctl64(icon('chat')+'追问','discuss','row',n.row.id)}${ctl64('移除','remove','i',i,'end danger64')}</div></section>`).join('')||'<p class="blank64">没有匹配的笔记。重置筛选即可查看全部笔记。</p>'}`;
+     <div class="workspaceRow">${n.stale?'':workspaceCtl(icon('book')+'查看原文','locate','row',n.row.id)+workspaceCtl(icon('chat')+'追问','discuss','row',n.row.id)}${workspaceCtl('移除','remove','i',i,'end workspaceDanger')}</div></section>`).join('')||'<p class="workspaceBlank">没有匹配的笔记。重置筛选即可查看全部笔记。</p>'}`;
 }
 
 'use strict';
@@ -1380,61 +1389,61 @@ function memoryFile(c,x,active=false){
   const tags=[...new Set([c.article,...(c.slots?.actor||[]),...(c.slots?.conditions||[])].filter(Boolean))];
   const about=c.origin==='overview'?'已打开目录，还没有指定问题':c.focus||'仅沿用这份文件';
   return `<section class="memFile ${active?'isCurrent':''}">
-    <div class="row64"><b class="tag682">${active?'当前文件':'第 '+c.turn+' 轮'}</b>${active?'<small>第 '+c.turn+' 轮</small>':''}
+    <div class="workspaceRow"><b class="workspaceTag">${active?'当前文件':'第 '+c.turn+' 轮'}</b>${active?'<small>第 '+c.turn+' 轮</small>':''}
       ${aliases.map(a=>`<button type="button" data-tool="forget" data-p="${esc(a.project)}" data-k="${esc(a.name)}" title="解除简称">${esc(a.name)} ${icon('close')}</button>`).join('')}</div>
     <h3>${esc(c.project)}</h3><p>${esc(about)}</p>
-    ${tags.length?`<div class="tags682">${tags.map(v=>'<span>'+esc(v)+'</span>').join('')}</div>`:''}
-    ${c.axes64?.length>1?`<details><summary>已记录的 ${c.axes64.length} 个问点 ${icon('down')}</summary><ol>${c.axes64.map(a=>'<li>'+esc(a)+'</li>').join('')}</ol></details>`:''}
-    <div class="row64">${active?ctl64(icon('chat')+'继续提问','home','','','solid'):ctl64('回到这一轮','resume64','n',c.turn)}
-      ${ctl64('看原文','pickRead','p',c.project)}${ctl64('设置简称','nickname','p',c.project)}</div>
+    ${tags.length?`<div class="workspaceTags">${tags.map(v=>'<span>'+esc(v)+'</span>').join('')}</div>`:''}
+    ${c.question_facets?.length>1?`<details><summary>已记录的 ${c.question_facets.length} 个问点 ${icon('down')}</summary><ol>${c.question_facets.map(a=>'<li>'+esc(a)+'</li>').join('')}</ol></details>`:''}
+    <div class="workspaceRow">${active?workspaceCtl(icon('chat')+'继续提问','home','','','solid'):workspaceCtl('回到这一轮','workspaceResume','n',c.turn)}
+      ${workspaceCtl('看原文','pickRead','p',c.project)}${workspaceCtl('设置简称','nickname','p',c.project)}</div>
   </section>`;
 }
 function memoryStatus(x){
   const doc=x.scopeOnly||'';
-  const state=x.pending65?.count?'有 '+x.pending65.count+' 份候选文件，请补充标题或来源。':doc?'仅沿用《'+doc+'》的范围，上一轮的答案和条件不会带入。':x.floor===x.turns?'已清除此前的文件和条件。':'上一轮未确认唯一文件。';
-  return `<section class="memFile"><b class="tag682">${doc?'限定文件范围':'等待选定文件'}</b><p>${esc(state)}</p>
-    <div class="row64">${ctl64('返回对话','home','','','solid')}<button data-act="docs">选择文件</button></div></section>`;
+  const state=x.pending_scope?.count?'有 '+x.pending_scope.count+' 份候选文件，请补充标题或来源。':doc?'仅沿用《'+doc+'》的范围，上一轮的答案和条件不会带入。':x.floor===x.turns?'已清除此前的文件和条件。':'上一轮未确认唯一文件。';
+  return `<section class="memFile"><b class="workspaceTag">${doc?'限定文件范围':'等待选定文件'}</b><p>${esc(state)}</p>
+    <div class="workspaceRow">${workspaceCtl('返回对话','home','','','solid')}<button data-act="docs">选择文件</button></div></section>`;
 }
-async function memo64(){
-  if(!ui.id)return `<section class="blank64 emptyPane">${icon('memory')}<h3>先打开一段对话</h3><p>每段对话分别记录文件和追问，你可以从某一轮继续。</p>
-    <div class="row64">${ctl64('开始对话','home','','','solid')}<button data-act="docs">选择文件</button></div></section>
-    ${ui.sessions.length?'<h3>已有会话</h3>':''}${ui.sessions.map((item,i)=>ctl64(icon('chat')+esc(item.title)+icon('right'),'toSession','i',i,'sessionPick')).join('')}`;
-  const x=await get64('memory',{sid:ui.id,q:D.hist,before:D.before}),l=x.limits;
+async function workspaceMemo(){
+  if(!ui.id)return `<section class="workspaceBlank emptyPane">${icon('memory')}<h3>先打开一段对话</h3><p>每段对话分别记录文件和追问，你可以从某一轮继续。</p>
+    <div class="workspaceRow">${workspaceCtl('开始对话','home','','','solid')}<button data-act="docs">选择文件</button></div></section>
+    ${ui.sessions.length?'<h3>已有会话</h3>':''}${ui.sessions.map((item,i)=>workspaceCtl(icon('chat')+esc(item.title)+icon('right'),'toSession','i',i,'sessionPick')).join('')}`;
+  const x=await workspaceGet('memory',{sid:ui.id,q:D.hist,before:D.before}),l=x.limits;
   if(x.turns!==ui.runs.at(-1)?.context?.turn){
     const page=await api('sessions/'+ui.id);
-    if(!page.runs.length){session('',[]);return memo64()}
+    if(!page.runs.length){session('',[]);return workspaceMemo()}
     session(ui.id,page.runs);
-    return memo64();
+    return workspaceMemo();
   }
-  updateBounds64(ui.id,x.floor,x.turns);
+  workspaceUpdateBounds(ui.id,x.floor,x.turns);
   const current=!x.blocked&&x.files.find(f=>f.project===activeFile());
-  if(x.blocked&&!x.scopeOnly)x.scopeOnly=ui.runs.at(-1)?.context?.file65?.retained682;
+  if(x.blocked&&!x.scopeOnly)x.scopeOnly=ui.runs.at(-1)?.context?.scope_decision?.retained_project;
   const others=x.files.filter(f=>f!==current);
   const moreAliases=x.aliases.filter(a=>!x.files.some(c=>c.project===a.project));
-  const history=x.items.map(i=>`<div class="event64">
+  const history=x.items.map(i=>`<div class="workspaceEvent">
     <button type="button" data-tool="past" data-n="${i.turn}" title="查看第 ${i.turn} 轮"><small>第 ${i.turn} 轮${i.project&&i.project!==i.question?' · '+esc(i.project):''}</small><span>${esc(i.question)}</span></button>
-    ${i.eligible?ctl64('追问','resume64','n',i.turn):'<small>仅查看</small>'}</div>`).join('');
-  return `<div class="memoTop row64"><b>${esc(ui.sessions.find(item=>item.id===ui.id)?.title||'当前会话')}</b>
-    <small>共 ${count(x.turns)} 轮</small>${ctl64('重命名','rename','','','end')}</div>
+    ${i.eligible?workspaceCtl('追问','workspaceResume','n',i.turn):'<small>仅查看</small>'}</div>`).join('');
+  return `<div class="memoTop workspaceRow"><b>${esc(ui.sessions.find(item=>item.id===ui.id)?.title||'当前会话')}</b>
+    <small>共 ${count(x.turns)} 轮</small>${workspaceCtl('重命名','rename','','','end')}</div>
     <div class="memoBody">
       <div class="memoAside">
         ${current?memoryFile(current,x,true):memoryStatus(x)}
-        ${others.length?`<details class="box64 memOthers"><summary>此前的文件 · ${others.length} ${icon('down')}</summary>${others.map(c=>memoryFile(c,x)).join('')}</details>`:''}
-        <details class="box64 memTech"><summary>记忆如何使用 ${icon('down')}</summary>
+        ${others.length?`<details class="workspaceBox memOthers"><summary>此前的文件 · ${others.length} ${icon('down')}</summary>${others.map(c=>memoryFile(c,x)).join('')}</details>`:''}
+        <details class="workspaceBox memTech"><summary>记忆如何使用 ${icon('down')}</summary>
           <p>回答时会重新找原文。一般追问最多使用 ${l.focus} 字的主题线索，整组追问或重答最多 ${l.hint} 字。已核实的最近 ${l.recent} 轮和 ${l.files} 份文件优先读取，较早的内容按需查找。</p>
-          <p>本轮范围依据 · ${esc(x.basis661)}。候选文件最多保留 ${l.pending} 轮，换标题或清空后停止沿用。</p>
+          <p>本轮范围依据 · ${esc(x.scope_basis)}。候选文件最多保留 ${l.pending} 轮，换标题或清空后停止沿用。</p>
           ${moreAliases.map(a=>`<button data-tool="forget" data-p="${esc(a.project)}" data-k="${esc(a.name)}">解除 ${esc(a.name)} · ${esc(a.project)}</button>`).join('')}
-          ${x.blocks.map(b=>`<details><summary>第 ${b.start} 至 ${b.end} 轮摘要 ${icon('down')}</summary>${b.items.map(c=>ctl64('第 '+c.turn+' 轮　'+esc(c.project)+' · '+esc(c.topic),'past','n',c.turn)).join('')}</details>`).join('')}
+          ${x.blocks.map(b=>`<details><summary>第 ${b.start} 至 ${b.end} 轮摘要 ${icon('down')}</summary>${b.items.map(c=>workspaceCtl('第 '+c.turn+' 轮　'+esc(c.project)+' · '+esc(c.topic),'past','n',c.turn)).join('')}</details>`).join('')}
         </details>
-        <details class="box64 manage682"><summary>清除记忆或删除会话 ${icon('down')}</summary>
+        <details class="workspaceBox workspaceManage"><summary>清除记忆或删除会话 ${icon('down')}</summary>
           <p>清除后仍可查看历史记录，删除会话后无法恢复。证据笔记独立保留。</p>
-          <div class="row64">${ctl64('清除上下文','clear64')}${ctl64('删除会话','delete64','','','danger64')}</div></details>
+          <div class="workspaceRow">${workspaceCtl('清除上下文','workspaceClear')}${workspaceCtl('删除会话','workspaceDelete','','','workspaceDanger')}</div></details>
       </div>
-      <section class="box64 history682"><h3>从哪一轮继续？</h3><small>点问题查看原回答，点「追问」带入当时的文件和话题。</small>
-        ${x.floor?'<p class="hint64">第 '+x.floor+' 轮已清空，更早的记录仅供查看。</p>':''}
-        <form id="past64" class="search64">${text64('pastQ','查找历史',D.hist,'输入问题关键词或文件名')}<button class="solid">搜索</button></form>
+      <section class="workspaceBox workspaceHistory"><h3>从哪一轮继续？</h3><small>点问题查看原回答，点「追问」带入当时的文件和话题。</small>
+        ${x.floor?'<p class="workspaceHint">第 '+x.floor+' 轮已清空，更早的记录仅供查看。</p>':''}
+        <form id="workspacePast" class="workspaceSearch">${workspaceText('pastQ','查找历史',D.hist,'输入问题关键词或文件名')}<button class="solid">搜索</button></form>
         ${history||'<p class="empty">没有匹配的历史记录。</p>'}
-        <div class="row64">${D.hist||D.before?ctl64('回最新','moreMem'):''}${x.items.length===40?ctl64('更早记录','earlier','n',x.items.at(-1).turn):''}</div>
+        <div class="workspaceRow">${D.hist||D.before?workspaceCtl('回最新','moreMem'):''}${x.items.length===40?workspaceCtl('更早记录','earlier','n',x.items.at(-1).turn):''}</div>
       </section>
     </div>`;
 }
@@ -1445,44 +1454,44 @@ async function openMode(mode){
     activeStudy(key);D.studySid=ui.id;
   }
   if(mode==='compare'&&(D.pairSid!==ui.id||D.pairSource!==key)){
-    window.compare682.reset(key);D.pairSid=ui.id;D.pairSource=key;
+    window.compare.reset(key);D.pairSid=ui.id;D.pairSource=key;
   }
   if(mode==='notes'){D.topic='';D.q=''}
-  return render64(mode);
+  return workspaceRender(mode);
 }
-async function render64(mode){
+async function workspaceRender(mode){
   if(!ui.ready)return;
   toggleNav(false);
   const name={browse:'原文研读',mem:'会话记忆',compare:'条款对照',notes:'证据笔记'}[mode];
   const prev=D.mode;D.mode=mode;
   let content;
-  try{content=await ({browse:browse64,compare:window.compare682,notes:notes64,mem:memo64}[mode])()}
+  try{content=await ({browse:workspaceBrowse,compare:window.compare,notes:workspaceNotes,mem:workspaceMemo}[mode])()}
   catch(e){D.mode=prev;throw e}
   D.mode=mode;
   if(mode==='browse')D.studySid=ui.id;
   if(mode==='compare'){D.pairSid=ui.id;D.pairSource=activeFile()}
   panel.dataset.mode=mode;
-  panel.innerHTML=`<div class="paper64"><div class="row64 heading64"><h2>${name}</h2>${ctl64(icon('left')+'返回问答','home','','','end')}</div>${content}</div>`;
+  panel.innerHTML=`<div class="workspacePaper"><div class="workspaceRow workspaceHeading"><h2>${name}</h2>${workspaceCtl(icon('left')+'返回问答','home','','','end')}</div>${content}</div>`;
   $('content').hidden=true;panel.hidden=false;$('view-name').textContent='研究工具';
   $('sidebar').querySelectorAll('[aria-current]').forEach(b=>b.removeAttribute('aria-current'));
   document.querySelector('nav [data-mode="'+mode+'"]').setAttribute('aria-current','true');
   document.title=name+' · 章衡';
   panel.scrollTop=0;syncSaves();
   if(mode==='browse'&&D.center!==null){
-    const toc=panel.querySelector('.toc64'),item=toc?.querySelector('.chosen');
+    const toc=panel.querySelector('.workspaceToc'),item=toc?.querySelector('.chosen');
     if(item)toc.scrollTop+=item.getBoundingClientRect().top-toc.getBoundingClientRect().top-48;
-    panel.querySelector('.center64')?.scrollIntoView({block:'center'});
+    panel.querySelector('.workspaceCenter')?.scrollIntoView({block:'center'});
   }
 }
 panel.addEventListener('input',e=>{
   if(e.target.id==='chooseDocTerm')$('bookHits').innerHTML=bookHits(e.target.value);
 });
 panel.addEventListener('change',e=>{
-  if(e.target.id==='topic64')$('filter64').requestSubmit();
+  if(e.target.id==='workspaceTopic')$('workspaceFilter').requestSubmit();
 });
-edit64.addEventListener('cancel',e=>{
-  if($('save64').disabled)e.preventDefault();
-  else if([...edit64.querySelectorAll('input,textarea')].some(x=>x.value!==x.defaultValue)){
+workspaceEdit.addEventListener('cancel',e=>{
+  if($('workspaceSave').disabled)e.preventDefault();
+  else if([...workspaceEdit.querySelectorAll('input,textarea')].some(x=>x.value!==x.defaultValue)){
     e.preventDefault();$('editWarning').textContent='还没保存。点击「取消」可放弃修改。';
   }
 });
@@ -1614,7 +1623,7 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
     const s=sides[i], cap='文件 '+letter(i);
     if(s.row)return '<div class="cp-pick"><div class="cp-row">'+glyph(i)+'<b>已选原文</b>'+
       cmd('重选条文','unpick',i,'','cp-end')+'</div><p>'+esc(short(s.row.text,140))+'</p></div>';
-    const data=await get64('browse',{key:key(i),q:s.q,offset:s.offset});
+    const data=await workspaceGet('browse',{key:key(i),q:s.q,offset:s.offset});
     s.hits=data.rows;
     const to=s.offset+data.rows.length;
     return '<div class="cp-pick"><div class="cp-row">'+glyph(i)+'<b>选择条文</b></div>'+
@@ -1632,7 +1641,7 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
     return '<div class="cp-side cp-'+i+'"><div class="cp-row">'+glyph(i)+
       '<span title="'+esc(row.doc.title)+'">'+esc(short(row.doc.title,40))+'</span></div>'+
       (row.lead?'<details class="cp-parent"><summary>查看'+esc(row.article)+'开头</summary><p>'+esc(row.lead.text)+'</p></details>':'')+
-      excerpt64(row,spans)+'</div>';
+      workspaceExcerpt(row,spans)+'</div>';
   }
   function pair(item,k){
     const changed=item.status!=='same';
@@ -1650,7 +1659,7 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
     if(!rows.length)return '';
     return '<details class="cp-extra"><summary>文件 '+letter(i)+' · '+n+' 个未匹配片段'+
       (n>rows.length?'（预览前 '+rows.length+' 个）':'')+'</summary>'+
-      rows.map(row=>excerpt64(row,[])).join('')+cmd('手选其他条文','mode',1)+'</details>';
+      rows.map(row=>workspaceExcerpt(row,[])).join('')+cmd('手选其他条文','mode',1)+'</details>';
   }
   function results(r){
     const countText=r.total?'共 '+r.total+' 组　·　'+(r.total-r.same_count)+' 组有差异　·　'+r.same_count+' 组相同':'';
@@ -1676,7 +1685,7 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
     if(files().some((k,i)=>k!==known[i])){
       known=files();sides=[empty(),empty()];offset=0;D.cmp='';manual=false;
     }
-    const base='<div class="cp682">'+start();
+    const base='<div class="workspaceCp">'+start();
     if(!file(0)||!file(1))return base+'</div>';
     const args={left:key(0),right:key(1),limit:8};
     if(manual){
@@ -1687,11 +1696,11 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
     }else{
       args.q=D.cmp;args.offset=offset;
     }
-    const data=await get64('compare682',args);
+    const data=await workspaceGet('compare',args);
     return base+(manual?'':autoSearch())+results(data)+'</div>';
   }
   render.reset=reset;
-  window.compare682=render;
+  window.compare=render;
   panel.addEventListener('input',e=>{
     const i=e.target.dataset.file;
     if(i!==undefined){
@@ -1700,7 +1709,7 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
     }
   });
   panel.addEventListener('keydown',e=>{
-    if(e.isComposing||e.key!=='Enter'||!e.target.closest('.cp682')||!e.target.matches('input'))return;
+    if(e.isComposing||e.key!=='Enter'||!e.target.closest('.workspaceCp')||!e.target.matches('input'))return;
     e.preventDefault();
     if(e.target.dataset.file!==undefined){
       const list=$('cp-options-'+e.target.dataset.file).querySelectorAll('button');
@@ -1711,7 +1720,7 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
     e.target.closest('.cp-filter')?.querySelector('button')?.click();
   });
   panel.addEventListener('click',e=>{
-    const btn=e.target.closest('.cp682 [data-cp]');
+    const btn=e.target.closest('.workspaceCp [data-cp]');
     if(!btn||btn.disabled)return;
     const {cp,side,val}=btn.dataset,i=+side;
     exclusive(async()=>{
@@ -1750,7 +1759,7 @@ document.addEventListener('DOMContentLoaded',()=>exclusive(load));
         focus=sides[1-i].row?'#cp-results':'[data-find="'+(1-i)+'"]';
       }
       try{
-        await render64('compare');
+        await workspaceRender('compare');
         if(focus)panel.querySelector(focus)?.focus();
       }catch(err){
         [D.first,D.second]=prev.file;known=files();D.cmp=prev.q;

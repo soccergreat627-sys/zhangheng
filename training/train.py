@@ -3,8 +3,8 @@
 import argparse
 import json
 import math
-from pathlib import Path
 import random
+from pathlib import Path
 from statistics import mean
 
 from .bio import decode, encode, labels_for, span_metrics, viterbi

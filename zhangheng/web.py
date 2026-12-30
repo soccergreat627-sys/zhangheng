@@ -11,10 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from display62 import decorate
-from journal64 import check_sid
-from resolve65 import check_label
-from settings_zh import MODEL, GLMError
+from engine.memory.records import check_sid
+from engine.models.settings import GLMError
+from engine.routing.continuity import check_label
+from engine.workbench.display import decorate
 
 from .store import dump
 
@@ -39,7 +39,7 @@ def integer(q, key, default=0):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Zhangheng/6.8.2"
+    server_version = "Zhangheng/6.9.0-dev"
     sys_version = ""
     timeout = 20
 
@@ -50,9 +50,9 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, obj, mime="application/json; charset=utf-8"):
         if code == 200 and isinstance(obj, dict):
             if "runs" in obj:
-                obj = dict(obj, runs=[decorate(r, self.server.view62) for r in obj["runs"]])
+                obj = dict(obj, runs=[decorate(r, self.server.index) for r in obj["runs"]])
             elif "citations" in obj:
-                obj = decorate(obj, self.server.view62)
+                obj = decorate(obj, self.server.index)
         raw = obj if isinstance(obj, bytes) else dump(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", mime)
@@ -151,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         srv = self.server
         st = srv.agent.store
         j = st.journal
-        lib = srv.library64
+        lib = srv.library
         get = lambda key: q.get(key, [""])[0]
         if path == "/api/note-summary":
             return self.send(200, srv.notes.summary())
@@ -162,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             # A note must point to a verified active index row, not a display offset.
             # Reject collisions, missing rows and older source versions.
             ids = {}
-            for row in srv.view62.docs:
+            for row in srv.index.docs:
                 if row["source"] != name or version is not None and row["version"] != version:
                     continue
                 k = (row["locator"], row["text"])
@@ -170,8 +170,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(
                 200, {"chunks": [dict(c, id=ids.get((c["locator"], c["text"]))) for c in chunks]}
             )
-        if path == "/api/compare682":
-            from compare682 import compare
+        if path == "/api/compare":
+            from engine.workbench.compare import compare
 
             return self.send(
                 200,
@@ -197,7 +197,9 @@ class Handler(BaseHTTPRequestHandler):
         if asset in ASSETS:
             return self.send(200, (STATIC / asset).read_bytes(), MIMES[Path(asset).suffix])
         if path == "/api/health":
-            return self.send(200, dict(ok=True, version=srv.release, offline=srv.offline))
+            return self.send(
+                200, dict(ok=True, version=srv.release, offline=srv.offline, mode=srv.mode)
+            )
         if path == "/api/catalog":
             return self.send(
                 200,
@@ -206,12 +208,13 @@ class Handler(BaseHTTPRequestHandler):
                     demo=srv.demo,
                     docs=srv.catalog,
                     version=srv.release,
-                    model="本地阅览模式" if srv.offline else MODEL,
+                    mode=srv.mode,
+                    model=srv.model_name,
                     temporary=srv.temporary,
                 ),
             )
         if path == "/api/state":
-            return self.send(200, dict(public_glm=not srv.offline, sessions=j.sessions()))
+            return self.send(200, dict(public_glm=srv.mode == "online", sessions=j.sessions()))
         if path == "/api/memory":
             sid = check_sid(get("sid"))
             with srv.agent._sessions[int(sid[-2:], 16) % len(srv.agent._sessions)]:
@@ -220,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
                 if result["blocked"]:
                     result["scopeOnly"] = snap.last_scope
                 decision = getattr(snap, "previous_decision", {})
-                result["basis661"] = (
+                result["scope_basis"] = (
                     "等待补充"
                     if snap.trail
                     else "有明确依据"
@@ -255,10 +258,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, lib.catalog(get("q"), integer(q, "offset"), 40))
         if path == "/api/row":
             return self.send(200, lib.row(integer(q, "id")))
-        if path == "/api/compare":
-            return self.send(
-                200, lib.compare(get("left"), get("right"), get("q"), integer(q, "limit", 18))
-            )
         if path == "/api/notes":
             return self.send(200, srv.notes.list(get("q"), get("topic")))
         if path == "/api/export":
@@ -272,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
     def post(self, path, data):
         srv = self.server
         agent = srv.agent
-        expected_mode = "offline" if srv.offline else "online"
+        expected_mode = srv.mode
         if (
             self.headers.get("X-ZH-Snapshot") != srv.snapshot
             or self.headers.get("X-ZH-Mode") != expected_mode

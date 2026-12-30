@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from itertools import groupby
 from pathlib import Path
+
+from .cache import FORMAT, key_for
 
 REVISION = "75c43b069aac4d136ba6bc1122f995fedcfd2781"
 
@@ -35,7 +38,7 @@ def checked_bytes(path: Path, size: int, digest: str) -> bytes:
 class Dense:
     """Exact cosine retrieval over BGE [CLS] embeddings and overlapping windows."""
 
-    def __init__(self, path: str, texts: list[str]):
+    def __init__(self, path: str, texts: list[str], *, cache=None, sources=None):
         tokenizer, model = [
             checked_bytes(Path(path) / Path(remote).name, size, digest)
             for remote, size, digest in FILES
@@ -56,20 +59,48 @@ class Dense:
         self._tokenizer.enable_truncation(max_length=512, stride=64)
         self._count = len(texts)
         matrices, owners = [], []
-        # Limit temporary encodings and group windows of similar length for padding.
-        for start in range(0, len(texts), 128):
-            pairs = []
-            for i, enc in enumerate(
-                self._tokenizer.encode_batch(texts[start : start + 128]), start
-            ):
-                pairs.extend((i, part.ids) for part in [enc, *enc.overflowing])
-            pairs.sort(key=lambda pair: len(pair[1]))
-            for j in range(0, len(pairs), 8):
-                batch = pairs[j : j + 8]
-                matrices.append(self._embed([ids for _, ids in batch]))
-                owners.extend(i for i, _ in batch)
+        # Batch within each source so a changed file cannot alter another file's
+        # quantized outputs. Local owner IDs travel with the vectors, not SQLite IDs.
+        if sources is None:
+            sources = [None] * len(texts)
+        for _, group in groupby(enumerate(sources), key=lambda item: item[1]):
+            indices = [i for i, _ in group]
+            for offset in range(0, len(indices), 128):
+                batch = indices[offset : offset + 128]
+                chunk = [texts[i] for i in batch]
+                matrix, local = self._windows(chunk, cache)
+                matrices.append(matrix)
+                owners.extend(local + batch[0])
         self._vectors = np.concatenate(matrices) if matrices else None
         self._owners = np.asarray(owners, dtype=np.intp)
+
+    def _windows(self, texts, cache):
+        import numpy as np
+
+        # Raw little-endian arrays only, with shape derived from verified input lengths.
+        key = key_for("bge", FORMAT, REVISION, FILES, texts)
+        saved = cache.get(key, limit=32 * 1024 * 1024) if cache else None
+        width = self._session.get_outputs()[0].shape[-1]
+        if saved and isinstance(width, int) and len(saved) % (4 * (width + 1)) == 0:
+            size = len(saved) // (4 * (width + 1))
+            local = np.frombuffer(saved, dtype="<i4", count=size)
+            features = np.frombuffer(saved, dtype="<f4", offset=size * 4).reshape(size, width)
+            if set(local) == set(range(len(texts))) and np.isfinite(features).all():
+                cache.stats["dense_reused"] += len(texts)
+                return features, local
+        pairs = []
+        for i, enc in enumerate(self._tokenizer.encode_batch(texts)):
+            pairs.extend((i, part.ids) for part in [enc, *enc.overflowing])
+        pairs.sort(key=lambda pair: len(pair[1]))
+        matrix = np.concatenate(
+            [self._embed([ids for _, ids in pairs[j : j + 8]]) for j in range(0, len(pairs), 8)]
+        ).astype("<f4", copy=False)
+        local = np.array([i for i, _ in pairs], dtype="<i4")
+        if cache:
+            cache.stats["dense_encoded"] += len(texts)
+            if cache.root is not None:
+                cache.put(key, local.tobytes() + matrix.tobytes())
+        return matrix, local
 
     def _embed(self, batch: list[list[int]]):
         import numpy as np

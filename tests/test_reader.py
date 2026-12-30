@@ -1,18 +1,12 @@
 """Simulated requests only. Replace HTTPSConnection before creating any reader."""
 
 import json
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import patch
 
-ENGINE = str(Path(__file__).resolve().parents[1] / "engine")
-if ENGINE not in sys.path:
-    sys.path.insert(0, ENGINE)
-
-from reader67 import Live, Offline, Protocol
-from settings_zh import GLMError, MODEL
-import transport511 as transport
+from engine.models import transport
+from engine.models.reader import Live, Offline, Protocol
+from engine.models.settings import MODEL, GLMError
 
 
 def receipt(content='{"a":["五日"]}', used=17, model=MODEL, reason="stop"):

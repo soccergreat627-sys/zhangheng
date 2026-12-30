@@ -3,24 +3,17 @@
 These check the application contract. They cannot measure FlashX accuracy.
 """
 
-from contextlib import contextmanager
 import json
-from pathlib import Path
 import re
-import sys
-from tempfile import TemporaryDirectory
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from engine.models.reader import Protocol
+from engine.models.settings import MODEL
 from launch import application
-
-ENGINE = str(Path(__file__).resolve().parents[1] / "engine")
-if ENGINE not in sys.path:
-    sys.path.insert(0, ENGINE)
-
-from reader67 import Protocol
-from settings_zh import MODEL
-
 
 MANUAL = "云岫研修院仪器借用管理办法"
 QUESTION = "研修生个人借用仪器，单次借期多久，同时能借几台，须在领用前几个工作日完成登记？"
@@ -72,8 +65,10 @@ class GraphTests(unittest.TestCase):
     def selected(self, title=MANUAL, source=None):
         model = SimulatedReader()
         with (
-            patch("transport511.HTTPSConnection", side_effect=AssertionError("no network")),
-            patch("reader67.Offline", return_value=model),
+            patch(
+                "engine.models.transport.HTTPSConnection", side_effect=AssertionError("no network")
+            ),
+            patch("engine.models.reader.Offline", return_value=model),
             application(temporary=True, source=source) as srv,
         ):
             opened = srv.agent.ask(question=title)
@@ -99,7 +94,7 @@ class GraphTests(unittest.TestCase):
                     self.assertEqual(payload["文件"], title)
                 for citation in out["citations"]:
                     self.assertEqual(citation["project"], title)
-                    self.assertEqual(citation["text"], srv.view62.lookup[citation["id"]]["text"])
+                    self.assertEqual(citation["text"], srv.index.lookup[citation["id"]]["text"])
                 return out
 
             yield followup

@@ -1,10 +1,10 @@
 """Local indexing tests use synthetic documents and never contact a model endpoint."""
 
+import tempfile
+import unittest
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
-import tempfile
-import unittest
 from zipfile import ZipFile
 
 import public_ingest as ingest
@@ -54,12 +54,12 @@ class LibraryTests(unittest.TestCase):
         self.assertIsNone(idx.dense)
         self.assertEqual(len(idx.catalog), len(ingest.source_files()))
         self.assertEqual(set(idx.meta), set(idx.lookup))
-        self.assertTrue(idx.cx61.info)
+        self.assertTrue(idx.context_index.info)
         for d in idx.catalog:
             path = ingest.DEFAULT_SOURCE / d["filename"]
             self.assertEqual(d["raw_sha256"], sha256(path.read_bytes()).hexdigest())
             self.assertTrue(idx.bm25(d["title"], d["project"]))
-            self.assertIn(d["project"], idx.cx61.files)
+            self.assertIn(d["project"], idx.context_index.files)
 
     def test_source_selection(self):
         good = self.put("规则.TXT", "第一条 正文")
@@ -106,7 +106,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(row["article"], "")
         self.assertEqual(row["path_labels"], ["附表 课程安排"])
         self.assertEqual([idx.meta[i]["text"] for i in row["links"]["table"]], ["时长", "国画"])
-        _, _, heads, left = idx.cx61.info[uid]
+        _, _, heads, left = idx.context_index.info[uid]
         self.assertEqual([idx.meta[i]["text"] for i in heads + left], ["时长", "国画"])
 
     def test_long_paragraph_has_normalized_offsets(self):
@@ -152,7 +152,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(list(idx.meta.values())[-1]["path_labels"], ["第一章 总则", "第1条"])
 
     def test_empty_vertical_merge_inherits_label_without_inventing_a_cell(self):
-        from tables67 import make_rows
+        from engine.tables.rows import make_rows
 
         def tr(*cells):
             return "<w:tr>" + "".join(cells) + "</w:tr>"
@@ -176,7 +176,9 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(
             [idx.meta[i]["text"] for i in idx.meta[uid]["links"]["table"]], ["2025年", "北区"]
         )
-        self.assertEqual([idx.meta[i]["text"] for i in idx.cx61.info[uid][3]], ["北区", "续借"])
+        self.assertEqual(
+            [idx.meta[i]["text"] for i in idx.context_index.info[uid][3]], ["北区", "续借"]
+        )
         views = {r.row: r for r in make_rows(idx, "区域统计")}
         self.assertEqual(views[3].label, "北区/续借")
         self.assertEqual(views[4].label, "寄存")
@@ -203,7 +205,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(records[3]["links"]["xref"], [2])
 
     def test_header_index_handles_repeated_paragraphs(self):
-        from tree6 import _link_table_headers
+        from engine.documents.hierarchy import _link_table_headers
 
         cells = [
             {"cell": [1, r, c, w, root], "line": i}

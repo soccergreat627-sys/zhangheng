@@ -1,9 +1,9 @@
 """Independent scoring for the fictional corpus. Uses only standard-library types."""
 
-from collections import Counter
 import math
 import re
 import unicodedata
+from collections import Counter
 
 
 def normalized(text):
@@ -140,7 +140,7 @@ def score(case, result, rows):
             for (uid, body), target, (_, value) in zip(items, targets, case.facts)
         )
     elif case.kind == "open":
-        card = context.get("overview682") or {}
+        card = context.get("overview") or {}
         outline = card.get("outline") or []
         checks["overview"] = (
             status == "answered"
@@ -162,7 +162,7 @@ def score(case, result, rows):
         if case.kind == "clear":
             checks["reset"] = context.get("origin") == "clear"
         if case.kind == "choices":
-            checks["choices"] = len(context.get("choices682", [])) >= 2
+            checks["choices"] = len(context.get("document_choices", [])) >= 2
     calls = result["model_calls"]
     if case.kind in ("open", "article", "choices", "clarify", "clear"):
         checks["local"] = calls == 0 and result["tokens"] == 0

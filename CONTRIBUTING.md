@@ -6,10 +6,11 @@
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m pytest -q
+python -m benchmark.parity
 node --check static/app.js
 ```
 
-基础检查不需要密钥。修改训练或本地模型接口时请加装 `requirements-ml.txt` 并复测。修改 UI 时请检查桌面和窄屏布局，以及重启后旧标签页是否正确要求刷新。
+基础检查不需要密钥。业务模块放入 `engine/` 下对应的职责目录，使用包导入。修改状态字段时同时检查旧记录读取、接口和前端。修改训练或本地模型接口时请加装 `requirements-ml.txt` 并复测。修改 UI 时请检查桌面和窄屏布局，以及重启后旧标签页是否正确要求刷新。
 
 ## 提交可复现的问题
 

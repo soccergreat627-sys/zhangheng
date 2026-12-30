@@ -4,16 +4,15 @@ import argparse
 import hashlib
 import http.client
 import json
-from pathlib import Path
 import re
 import sys
 import time
-from urllib.parse import urlencode, urlsplit
 import uuid
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
 
 from .cases import FIXTURES, LIVE, OFFLINE
 from .grade import resolve, score, structure, summarize
-
 
 ROOT = Path(__file__).resolve().parents[1] / "examples" / "documents"
 MODEL = "glm-4-flashx-250414"
@@ -66,6 +65,8 @@ def check_catalog(catalog, live):
     if catalog.get("temporary") is not True or catalog.get("demo") is not True:
         raise ValueError("请使用临时模式和项目自带的虚构样本启动独立测试服务")
     model = MODEL if live else "本地阅览模式"
+    if catalog.get("mode") == "local":
+        raise ValueError("本机推理服务不适用 FlashX 或离线阅览评测")
     if catalog.get("model") != model:
         raise ValueError(f"本轮要求服务端使用 {model}")
     docs = catalog["docs"]

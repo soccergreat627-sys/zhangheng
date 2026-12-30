@@ -5,7 +5,7 @@
 
 **面向中文长公文的本地研读与证据问答工作台。** 输入文件名，打开概览与目录。按条号追问，切换新旧版本，核对原文，把需要的证据和自己的注释一起导出。
 
-[快速启动](#快速启动) · [文库构建](docs/ingestion.md) · [架构与记忆](docs/architecture.md) · [BERT 训练](docs/models.md) · [评测说明](docs/evaluation.md) · [已知局限](#已知局限)
+[快速启动](#快速启动) · [文库构建](docs/ingestion.md) · [架构与记忆](docs/architecture.md) · [增量缓存](docs/cache.md) · [文字版 PDF](docs/pdf.md) · [本机推理](docs/local-model.md) · [BERT 训练](docs/models.md) · [评测说明](docs/evaluation.md) · [已知局限](#已知局限)
 
 ![在虚构研修院制度中打开文件、查看目录并继续追问](docs/overview.png)
 
@@ -56,18 +56,34 @@ python launch.py --temporary
 python launch.py --source ./documents --temporary
 ```
 
-`--source` 接受单个 DOCX、UTF-8 TXT 或含这些文件的目录，只读取第一层。默认每次启动重建索引。省略 `--temporary` 时，会话与证据笔记按文库快照分别保存在用户目录 `~/.zhangheng/`。内容或行号变化后重新分库，切换回原快照可以继续查看历史。详情见[原文坐标、合并单元格和入库限制](docs/ingestion.md)。
+`--source` 接受单个 DOCX、UTF-8 TXT、带文字层的 PDF 或包含这些文件的单层目录。PDF 解析需要先安装可选依赖。
+
+```sh
+python -m pip install -r requirements-pdf.txt
+python launch.py --source ./documents
+```
+
+普通启动按文件内容和模型摘要复用解析、词法特征及可选向量。未变的文库还会复用 SQLite 快照。`--no-cache` 跳过缓存，`--temporary` 同时禁用持久缓存与历史写入。请先阅读[数据留存说明](docs/cache.md)和[原文坐标、合并单元格与入库限制](docs/ingestion.md)。
+
+会话和笔记按文库快照及运行模式分别保存。旧版已有记录由本地阅览模式读取。切换到本机模型或智谱在线模式时会进入独立的历史空间。
 
 ## 选择运行方式
 
 | 能力 | 如何开启 | 数据流向 |
 | --- | --- | --- |
 | 文件定位、目录、按条查阅、对照、笔记与记忆 | 默认 | 本机 |
-| 自由提问、多问点抽取、表格问答 | 设置环境变量 `ZHIPU_API_KEY` 后加 `--online` | 问题、必要上下文和候选原文发给智谱 |
+| 自由提问、多问点抽取、表格问答 | [本机模型服务](docs/local-model.md)，显式传入 `--local-url` 和 `--local-model` | 指定的 127.0.0.1 服务 |
+| 智谱在线问答 | 设置环境变量 `ZHIPU_API_KEY` 后加 `--online` | 问题、必要上下文和候选原文发给智谱 |
 | BM25 与 BGE 混合检索 | `--dense-path` | 本机 ONNX 推理 |
 | 结构 BIO、条件实体 BIO、相关性重排 | 分别传入 `--structure-model`、`--entity-model`、`--reranker` | 三个独立的本地模型 |
 
-**在线模式仅用于有权外发的材料，可能产生费用。** 应用固定使用智谱 `glm-4-flashx-250414`，通过 `https://open.bigmodel.cn/api/paas/v4/chat/completions` 请求结构化结果。用系统的密钥管理方式注入变量，避免把密钥写到仓库、命令历史或截图中。只设置密钥不会自动开启在线模式。
+**使用本机推理**需要自行准备兼容 Chat Completions 的模型服务。将下方端口及模型名换成实际值。程序不向本机服务附带智谱密钥，连接失败也不会切换到云端。请自行核对服务的日志与外联行为。
+
+```sh
+python launch.py --temporary --local-url http://127.0.0.1:11434/v1 --local-model example/text-model:small
+```
+
+**在线模式仅用于有权外发的材料，可能产生费用。** `--online` 固定使用智谱 `glm-4-flashx-250414`，通过 `https://open.bigmodel.cn/api/paas/v4/chat/completions` 请求结构化结果。用系统的密钥管理方式注入变量，避免把密钥写到仓库、命令历史或截图中。只设置密钥不会自动开启在线模式。
 
 ```sh
 python launch.py --online --temporary
@@ -80,8 +96,8 @@ python launch.py --online --temporary
 
 ```sh
 python -m pip install -r requirements-dense.txt
-python scripts/setup_dense.py
-python scripts/setup_dense.py --verify-only
+python -m scripts.setup_dense
+python -m scripts.setup_dense --verify-only
 python launch.py --dense-path models/bge-small-zh-v1.5
 ```
 
@@ -101,9 +117,10 @@ python -m pip install -r requirements-ml.txt
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m pytest -q
+python -m benchmark.parity
 ```
 
-测试自动创建临时文库，在随机本机端口回放对话，模拟模型返回，验证过期页面写入、错引拦截、笔记并发编辑和导出。未安装训练依赖时跳过两项小模型测试。[GitHub Actions](.github/workflows/ci.yml) 在 Windows、Linux 上运行基础检查。
+`benchmark.parity` 另行核对 119 轮与首个公开版的行为差异，其中包含原来的 26 轮。测试自动创建临时文库，在随机本机端口回放对话，模拟模型返回，验证过期页面写入、错引拦截、笔记并发编辑和导出。未安装训练依赖时跳过两项小模型测试。PDF 测试会用 ReportLab 在临时目录生成文件。[GitHub Actions](.github/workflows/ci.yml) 在 Windows、Linux 上运行基础检查。
 
 | 随仓库公开的离线回归 | 本地运行结果 |
 | --- | --- |
@@ -116,7 +133,7 @@ python -m pytest -q
 ## 已知局限
 
 - 引用检查能确认原文位置，仍可能误选同一文件中相似主体的条款、漏掉一个问点，或引用相邻表格行。多轮改口和短追问有时会触发澄清。
-- 支持层级与坐标恢复，未实现 PDF、扫描件 OCR 或 Word 打印分页还原。自动配对也不能判断修订效力。
+- 文字版 PDF 可按物理页序定位。尚未实现扫描件 OCR、PDF 表格版面还原或 Word 打印分页还原。自动配对也不能判断修订效力。
 - 按单机单用户设计，仅监听回环地址。会话库和导出文件未加密。请先读[安全说明](SECURITY.md)，不要直接暴露到公网。回答仅供查阅，重要决定应核对正式原件。
 
 ## 参与开发

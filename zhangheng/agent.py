@@ -138,8 +138,17 @@ class Task:
     citations: list = field(default_factory=list)
     ranking: list = field(default_factory=list)
     calls: int = 0
-    tokens: int = 0
+    tokens: int | None = 0
     failures: int = 0
+
+    def record_usage(self, used):
+        """Preserve missing counts across retries and provide a label for this call."""
+        if used is None:
+            self.tokens = None
+            return "未提供"
+        if self.tokens is not None:
+            self.tokens += used
+        return used
 
     def log(self, tool, detail, start=None):
         self.trace.append(
@@ -200,7 +209,7 @@ class Task:
                 try:
                     items = hits[:4]
                     action, tokens = self.model.propose(f"{project} {original}", items, not extra)
-                    self.tokens += tokens
+                    tokens = self.record_usage(tokens)
                     proposal = items[action["choice"] - 1]
                     tool = action["action"]
                     self.log(

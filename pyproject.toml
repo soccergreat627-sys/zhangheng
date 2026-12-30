@@ -1,6 +1,6 @@
 [tool.pytest.ini_options]
 testpaths = ["tests", "benchmark"]
-pythonpath = [".", "engine"]
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.ruff]

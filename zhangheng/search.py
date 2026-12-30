@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from itertools import groupby, islice
 from math import log
+
+from .cache import FORMAT, key_for
 
 TERMS = {
     "居民": "住户|住家|住民",
@@ -141,8 +145,48 @@ class Hit:
     cosine: float = 0.0
 
 
+def _terms(doc):
+    # Drop the project prefix so it does not overwhelm short field names.
+    name = doc["title"].replace(doc["project"], "")
+    title, body = canonical(name), canonical(doc["text"])
+    headings = []
+    for part in name.split(" / "):
+        heading = compact(
+            re.sub(
+                r"^(?:第[一二三四五六七八九十百千\d]+[章节条]|[（(]?[一二三四五六七八九十\d.]+[）)、.]?)",
+                "",
+                part,
+            )
+        )
+        if len(heading) >= 4:
+            headings.append(heading)
+    tokens = grams(compact(name)) + grams(compact(doc["text"]))
+    return title, body, headings, len(tokens), Counter(tokens)
+
+
+def _features(docs, cache):
+    if not cache or cache.root is None:
+        yield from map(_terms, docs)
+        return
+    for source, group in groupby(docs, key=lambda row: row["source"]):
+        while batch := list(islice(group, 256)):
+            key = key_for(
+                "lexical", FORMAT, source, [(d["project"], d["title"], d["text"]) for d in batch]
+            )
+            saved = cache.get(key)
+            if saved is not None:
+                features = json.loads(saved)
+                cache.stats["lexical_reused"] += len(batch)
+            else:
+                features = list(map(_terms, batch))
+                cache.put(
+                    key, json.dumps(features, ensure_ascii=False, separators=(",", ":")).encode()
+                )
+            yield from features
+
+
 class Index:
-    def __init__(self, docs, dense_path="", revision=0):
+    def __init__(self, docs, dense_path="", revision=0, *, cache=None):
         self.revision = revision
         self.projects = sorted({x["project"] for x in docs})
         self.docs = [
@@ -152,31 +196,24 @@ class Index:
         self.headings = defaultdict(list)
         self.posts = defaultdict(list)
         self.lengths, self.features = [], []
-        for i, doc in enumerate(self.docs):
-            # Drop the project prefix so it does not overwhelm short field names.
-            name = doc["title"].replace(doc["project"], "")
-            title, body = canonical(name), canonical(doc["text"])
+        for i, (title, body, headings, length, counts) in enumerate(_features(self.docs, cache)):
             self.features.append((title, body))
-            for part in name.split(" / "):
-                heading = compact(
-                    re.sub(
-                        r"^(?:第[一二三四五六七八九十百千\d]+[章节条]|[（(]?[一二三四五六七八九十\d.]+[）)、.]?)",
-                        "",
-                        part,
-                    )
-                )
-                if len(heading) >= 4:
-                    self.headings[heading].append(i)
-            tokens = grams(compact(name)) + grams(compact(doc["text"]))
-            self.lengths.append(len(tokens))
-            for token, tf in Counter(tokens).items():
+            for heading in headings:
+                self.headings[heading].append(i)
+            self.lengths.append(length)
+            for token, tf in counts.items():
                 self.posts[token].append((i, tf))
         self.avg = sum(self.lengths) / max(1, len(self.docs)) or 1
         self.dense = None
         if dense_path and self.docs:
             from .dense import Dense
 
-            self.dense = Dense(dense_path, [r["title"] + "\n" + r["text"] for r in self.docs])
+            self.dense = Dense(
+                dense_path,
+                [r["title"] + "\n" + r["text"] for r in self.docs],
+                cache=cache,
+                sources=[r["source"] for r in self.docs],
+            )
 
     def bm25(self, query, project=None):
         scores = Counter()

@@ -1,12 +1,10 @@
 """Fetch just the pinned public BGE tokenizer and weights, validating before use."""
 
 import argparse
-import sys
 import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from zhangheng.dense import FILES, MODEL_URL, checked_bytes
 
 

@@ -2,27 +2,25 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
 import json
 import math
-from pathlib import Path
 import re
-import sys
 import unicodedata
+from hashlib import sha256
+from pathlib import Path
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from training.bio import decode, labels_for, viterbi
+from zhangheng.cache import FORMAT, Cache, key_for, model_key
 from zhangheng.ingest import MAX_BYTES
 from zhangheng.search import risky
 from zhangheng.store import Store
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SOURCE = ROOT / "examples" / "documents"
-if str(ROOT / "engine") not in sys.path:
-    sys.path.insert(0, str(ROOT / "engine"))
 
-import docx6
+from engine.documents import word
 
 
 def source_files(source=None):
@@ -38,15 +36,54 @@ def source_files(source=None):
             p
             for p in items
             if not p.name.startswith((".", "~$"))
-            and p.suffix.lower() in {".txt", ".docx"}
+            and p.suffix.lower() in {".txt", ".docx", ".pdf"}
             and not p.is_symlink()
             and p.is_file()
         ),
         key=lambda p: (p.name.casefold(), p.name),
     )
     if not files:
-        raise ValueError("请选择含 UTF-8 TXT 或 DOCX 的目录，或直接指定一个文件")
+        raise ValueError("请选择含 UTF-8 TXT、DOCX 或文字版 PDF 的目录，或直接指定一个文件")
     return files
+
+
+def _append(rows, value, paragraph, cell=None, **coords):
+    for start, part in word.split(word.clean(value)):
+        rows.append(
+            dict(
+                line=len(rows) + 1,
+                p=paragraph,
+                start=start,
+                end=start + len(part),
+                text=part,
+                cell=cell,
+                style="",
+                outline=0,
+                center=False,
+                bold=False,
+                number="",
+                toc=False,
+                breaks_before=coords.get("pdf_page", 1) - 1,
+                tab="\t" in value,
+                **coords,
+            )
+        )
+        if len(rows) > 40_000:
+            raise ValueError("分块数量超过上限")
+
+
+def _pdf_rows(raw):
+    from zhangheng.pdf import extract_pages
+
+    rows = []
+    paragraph = 0
+    for page, text in enumerate(extract_pages(raw), 1):
+        for line, value in enumerate(text.splitlines(), 1):
+            paragraph += 1
+            if paragraph > 40_000 or len(value) > 64_000:
+                raise ValueError("PDF 提取行数或单行长度超限")
+            _append(rows, value, paragraph, pdf_page=page, pdf_line=line)
+    return rows
 
 
 def _text_rows(raw):
@@ -59,29 +96,6 @@ def _text_rows(raw):
     lines = text.splitlines()
     rows = []
 
-    def append(value, paragraph, cell=None):
-        for start, part in docx6.split(docx6.clean(value)):
-            rows.append(
-                dict(
-                    line=len(rows) + 1,
-                    p=paragraph,
-                    start=start,
-                    end=start + len(part),
-                    text=part,
-                    cell=cell,
-                    style="",
-                    outline=0,
-                    center=False,
-                    bold=False,
-                    number="",
-                    toc=False,
-                    breaks_before=0,
-                    tab="\t" in value,
-                )
-            )
-            if len(rows) > 40_000:
-                raise ValueError("分块数量超过上限")
-
     i = table = 0
     while i < len(lines):
         tabs = lines[i].count("\t")
@@ -89,7 +103,7 @@ def _text_rows(raw):
         while tabs and j < len(lines) and lines[j].count("\t") == tabs and lines[j].strip():
             j += 1
         if j == i + 1 or not lines[i].strip():
-            append(lines[i], i + 1)
+            _append(rows, lines[i], i + 1)
             i += 1
             continue
         if tabs >= 256:
@@ -97,7 +111,7 @@ def _text_rows(raw):
         table += 1
         for row, line in enumerate(lines[i:j], 1):
             for col, value in enumerate(line.split("\t"), 1):
-                append(value, i + row, [table, row, col, 1, row])
+                _append(rows, value, i + row, [table, row, col, 1, row])
         i = j
     return rows
 
@@ -181,23 +195,34 @@ class LocalBIO:
                     record["ner"] = [span[:3] for span in spans]
 
 
-def _document(file, structure, entity):
-    import tree6
-
-    title = docx6.clean(unicodedata.normalize("NFC", file.stem))
-    if not title or risky(title) or any(ord(c) < 32 for c in file.name):
-        raise ValueError("请使用普通文档标题作为文件名")
+def _read_source(file):
     with file.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if not 0 < len(raw) <= MAX_BYTES:
         raise ValueError("文件为空或超过 32 MiB")
-    word = file.suffix.lower() == ".docx"
-    rows = docx6.parse(raw) if word else _text_rows(raw)
+    return raw
+
+
+def _document(file, structure, entity, *, raw=None):
+    from engine.documents import hierarchy
+
+    title = word.clean(unicodedata.normalize("NFC", file.stem))
+    if not title or risky(title) or any(ord(c) < 32 for c in file.name):
+        raise ValueError("请使用普通文档标题作为文件名")
+    if raw is None:
+        raw = _read_source(file)
+    group, parse = {
+        ".docx": ("本地 Word", word.parse),
+        ".pdf": ("本地 PDF", _pdf_rows),
+        ".txt": ("本地文本", _text_rows),
+    }[file.suffix.lower()]
+    rows = parse(raw)
+
     if not rows or len(rows) > 40_000:
         raise ValueError("没有可用正文或分块数量超限")
     if structure:
         structure.annotate(rows)
-    tree6.build(dict(rows=rows), mode="bio" if structure else "style")
+    hierarchy.build(dict(rows=rows), mode="bio" if structure else "style")
     if entity:
         entity.annotate([r for r in rows if r["safe"]])
     digest = sha256(raw).hexdigest()
@@ -208,7 +233,7 @@ def _document(file, structure, entity):
         title=title,
         project=project,
         raw_sha256=digest,
-        group="本地 Word" if word else "本地文本",
+        group=group,
         filename=file.name,
         url="",
     )
@@ -218,16 +243,18 @@ def _document(file, structure, entity):
 def _chunks(title, rows):
     """Emit only literal leaf text. Higher-level context stays in searchable metadata."""
     payload = []
+    accepted = {r["line"]: r for r in rows if r["safe"]}
     for r in rows:
         if not r["safe"]:
             continue
-        r["path"] = [n for n in r["path"] if rows[n - 1]["safe"]]
-        r["path_labels"] = [rows[n - 1]["label"] for n in r["path"]]
-        heads = [rows[n - 1]["text"][:48] for n in r["headers"] if rows[n - 1]["safe"]]
+        heads = [accepted[n]["text"][:48] for n in r["headers"] if n in accepted]
         path = " / ".join(dict.fromkeys([title, *r["path_labels"], *heads]))
+        locator = f"第{r['line']}行"
+        if "pdf_page" in r:
+            locator += f"（PDF 第{r['pdf_page']}页）"
         meta = dict(
             original_title=path[:512],
-            locator=f"第{r['line']}行",
+            locator=locator,
             kind="table" if r["cell"] else "article" if r["article"] else "text",
         )
         payload.append(json.dumps(dict(content=r["text"], metadata=meta), ensure_ascii=False))
@@ -238,10 +265,12 @@ def _chunks(title, rows):
 
 def _mount(idx, records):
     """Map per-source logical lines to actual SQLite IDs, including sparse IDs."""
+    from engine.documents.coordinates import line_of
+
     keys = {}
     idx.meta = {}
     for d in idx.docs:
-        key = (d["source"], int(d["locator"][1:-1]))
+        key = (d["source"], line_of(d))
         row = records[key]
         if row["text"] != d["text"] or key in keys:
             raise ValueError("无法将索引唯一绑定到原件")
@@ -274,38 +303,93 @@ def _mount(idx, records):
             idx.outline.articles[d["project"], article].append(d)
 
 
-def library(db, source=None, *, structure_model=None, entity_model=None, dense_path=""):
+def library(
+    db, source=None, *, structure_model=None, entity_model=None, dense_path="", cache_dir=None
+):
     """Return Store and the very same Index instance the Agent will use in this process."""
-    import context61
-    from fast_index import accelerate
-    from structure57 import Outline
+    from engine.documents import context as document_context
+    from engine.documents.articles import Outline
+    from engine.retrieval.postings import accelerate
 
     files = source_files(source)
-    structure = LocalBIO(structure_model, "structure") if structure_model else None
-    entity = LocalBIO(entity_model, "condition") if entity_model else None
-    store = Store(db, seed=False)
-    if store.versions():
-        raise ValueError("每次构建文库请使用新的数据库，避免历史原件与当前文件混用")
-    records, catalog, seen = {}, [], set()
+    cache = Cache(cache_dir)
+    namespace = (
+        key_for(FORMAT, model_key(structure_model), model_key(entity_model))
+        if cache_dir is not None
+        else None
+    )
+    models = None
+    documents, seen, keys = [], set(), []
     for file in files:
         try:
-            info, rows = _document(file, structure, entity)
+            raw = _read_source(file)
+            key = key_for("document", namespace, file.name, sha256(raw).hexdigest())
+            keys.append(key)
+            saved = cache.get(key)
+            if saved is not None:
+                info, rows = json.loads(saved)
+                for row in rows:
+                    for field in ("bio", "ner", "merged_left"):
+                        if field in row:
+                            row[field] = [tuple(span) for span in row[field]]
+                cache.stats["documents_reused"] += 1
+            else:
+                if models is None:
+                    models = (
+                        LocalBIO(structure_model, "structure") if structure_model else None,
+                        LocalBIO(entity_model, "condition") if entity_model else None,
+                    )
+                info, rows = _document(file, *models, raw=raw)
+                # Exclude rejected body text from the persisted structural cache.
+                accepted = {r["line"]: r for r in rows if r["safe"]}
+                rows = list(accepted.values())
+                for r in rows:
+                    r["path"] = [n for n in r["path"] if n in accepted]
+                    r["path_labels"] = [accepted[n]["label"] for n in r["path"]]
+                if cache_dir is not None:
+                    cache.put(
+                        key,
+                        json.dumps(
+                            [info, rows], ensure_ascii=False, separators=(",", ":")
+                        ).encode(),
+                    )
+                cache.stats["documents_parsed"] += 1
             title = unicodedata.normalize("NFKC", info["title"]).casefold()
             if title in seen:
                 raise ValueError("文件标题重复，请先重命名")
             seen.add(title)
-            name = info["id"] + ".jsonl"
-            result = store.ingest(name, _chunks(info["title"], rows), info["project"])
-            catalog.append(dict(info, source=name, count=result["count"]))
-            records.update({(name, r["line"]): r for r in rows if r["safe"]})
+            documents.append((info, rows))
         except (ValueError, BadZipFile, ParseError, KeyError) as exc:
             raise ValueError(f"{file.name} 无法导入，{exc}") from exc
-    idx = store.index(dense_path)
+
+    snapshot = key_for("snapshot", namespace, keys)
+    hit = cache.restore(snapshot, Path(db))
+    store = Store(db, seed=False)
+    counts = {version["name"]: version["count"] for version in store.versions()}
+    if not hit and counts:
+        raise ValueError("每次构建文库请使用新的数据库，避免历史原件与当前文件混用")
+    records, catalog = {}, []
+    for info, rows in documents:
+        name = info["id"] + ".jsonl"
+        # Rebind parent links to this snapshot, even where file-local lines were reused.
+        if not hit:
+            try:
+                count = store.ingest(name, _chunks(info["title"], rows), info["project"])["count"]
+            except ValueError as exc:
+                raise ValueError(f"{info['filename']} 无法导入，{exc}") from exc
+        else:
+            count = counts[name]
+        catalog.append(dict(info, source=name, count=count))
+        records.update({(name, r["line"]): r for r in rows})
+    idx = store.index(dense_path, cache=cache)
+    idx.cache_stats = cache.stats
     idx.catalog = catalog
     idx.names = {row["project"]: row["title"] for row in catalog}
     idx.lookup = {x["id"]: x for x in idx.docs}
     idx.outline = Outline(idx)
     _mount(idx, records)
     accelerate(idx)
-    context61.prepare(idx)
+    document_context.prepare(idx)
+    if not hit:
+        cache.publish(snapshot, store)
     return store, idx

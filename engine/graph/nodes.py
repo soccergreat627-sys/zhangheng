@@ -21,7 +21,7 @@ def remember(s, rt):
     p = patch["projects"][0]
     task = rt.context.task
     task.historic = trusted_history(mem, p)
-    q = s["question"]
+    q = task.resolved_address[2] if getattr(task, "resolved_address", None) else s["question"]
     c = patch["context"]
     if (
         label(task) == "article"

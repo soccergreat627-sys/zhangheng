@@ -9,7 +9,7 @@ from engine.memory.records import terms
 from engine.memory.slots import QUESTION, RESUME, REVISE, corrected, fields
 from engine.retrieval.partition import partition as build_plan
 from engine.routing.intent import label
-from engine.routing.references import EDIT, revised, scrub
+from engine.routing.references import EDIT, Target, revised, scrub
 from zhangheng.search import risky
 
 
@@ -62,7 +62,15 @@ def remember(s, rt):
     budget = store.budget
     HINT = budget.hint
     q = s["question"]
-    choice = store.router.choose(q, m)
+    if address := getattr(task, "resolved_address", None):
+        project, frame, content = address
+        choice = Target("number", project, frame, content)
+        m.scope_decision = dict(
+            mode="number", channel="address", anchored=True, candidates=0, fromPending=False
+        )
+        m.next_trail = {}
+    else:
+        choice = store.router.choose(q, m)
 
     def stop(msg, mode="clarify"):
         return dict(

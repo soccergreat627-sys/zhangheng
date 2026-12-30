@@ -8,6 +8,7 @@ from engine.graph.topics import HISTORY, LIST, SINGLE, SUBJ, clean_ref, slots_fo
 from engine.memory.records import terms
 from engine.memory.slots import QUESTION, RESUME, REVISE, corrected, fields
 from engine.retrieval.partition import partition as build_plan
+from engine.routing.intent import label
 from engine.routing.references import EDIT, revised, scrub
 from zhangheng.search import risky
 
@@ -103,7 +104,12 @@ def remember(s, rt):
         )
         and not QUESTION.search(scrub(text)[:-1])
     )
-    edit = bool(EDIT.search(q) or REVISE.search(q) or shift)
+    action = label(task)
+    edit = bool(
+        (prev and action == "edit")
+        or REVISE.search(q)
+        or (action not in {"ask", "article", "multi", "follow"} and (EDIT.search(q) or shift))
+    )
     replay = False
     if edit:
         text = corrected(revised(text))
@@ -162,6 +168,10 @@ def remember(s, rt):
         hint = "；".join(axes)
     elif not replay and keep and (len(text) < 32 or HISTORY.search(text)) and not arts:
         hint = make_hint(prev, text, budget)
+    if not hint and keep and not arts and label(task) == "follow":
+        focus = prev.get("focus", "")
+        if "…" not in focus and len(focus) <= budget.focus:
+            hint = focus
     if risky(hint):
         hint = ""
     anchor = prev["turn"] if prev and (not named or axes) else 0
@@ -215,6 +225,20 @@ def remember(s, rt):
 
 
 def partition(s, rt):
+    # Resolve identity first. A classifier can request literal reading only for
+    # a single explicit article already matched in this file.
+    decision = rt.context.task.intent_plan
+    c = s["context"]
+    if (
+        decision.label == "article"
+        and decision.article
+        and len(c.get("articles", [])) == 1
+        and decision.article in s["effective"]
+        and decision.margin >= 0.28
+        and not c.get("is_correction")
+        and len(s["effective"]) <= 28
+    ):
+        s = dict(s, effective=decision.article + "原文")
     patch = build_plan(s, rt)
     if patch.get("status") or patch.get("direct") or len(s.get("projects", [])) != 1:
         return patch

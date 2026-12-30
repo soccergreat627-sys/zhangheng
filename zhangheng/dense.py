@@ -115,6 +115,18 @@ class Dense:
         cls = output[:, 0, :]
         return cls / np.maximum(np.linalg.norm(cls, axis=1, keepdims=True), 1e-12)
 
+    def encode_sentences(self, texts):
+        """Symmetric short-text vectors, without the retrieval-only query prefix."""
+        import numpy as np
+
+        batch = self._tokenizer.encode_batch(texts)
+        return np.concatenate(
+            [
+                self._embed([item.ids for item in batch[i : i + 12]])
+                for i in range(0, len(batch), 12)
+            ]
+        )
+
     def top(self, query: str, k: int) -> list[tuple[int, float]]:
         if not query.strip() or k <= 0 or not self._count:
             return []

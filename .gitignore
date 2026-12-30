@@ -57,3 +57,6 @@ node_modules/
 /runs/
 /datasets/
 /local-bert/
+*.h5
+*.hdf5
+models.json

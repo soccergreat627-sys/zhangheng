@@ -61,9 +61,10 @@ def application(
     else:
         model = Offline()
     if reranker:
+        from training.legacy import reranker_model
         from training.reranker import LocalReranker
 
-        model.ranker = LocalReranker(reranker)
+        model.ranker = reranker_model(reranker, LocalReranker)
 
     with TemporaryDirectory(prefix="zhangheng-") as temp:
         snapshot = Path(temp)
@@ -96,7 +97,7 @@ def application(
         bot = Agent(store, model)
         with server(bot, port) as srv:
             srv.snapshot = secrets.token_hex(16)
-            srv.release = "6.9.0-dev"
+            srv.release = "7.0.0"
             srv.index = idx
             srv.library = store.library
             srv.notes = notes
@@ -128,6 +129,10 @@ def main():
     )
     parser.add_argument("--local-url", help="本机 OpenAI 兼容服务，例如 http://127.0.0.1:11434/v1")
     parser.add_argument("--local-model", help="本地服务返回的模型标识，须同时提供 --local-url")
+    parser.add_argument(
+        "--model-dir", type=Path, help="三模型目录，包含 structure、condition、rank"
+    )
+    parser.add_argument("--no-profile", action="store_true", help="忽略本机模型自动配置")
     parser.add_argument("--structure-model", type=Path, help="本地结构 BIO 模型")
     parser.add_argument("--entity-model", type=Path, help="本地条件实体 BIO 模型")
     parser.add_argument("--no-cache", action="store_true", help="本次跳过文档、词法特征和向量缓存")
@@ -138,7 +143,21 @@ def main():
     if not 0 <= args["port"] <= 65535:
         parser.error("端口超出范围")
     try:
+        from zhangheng.profile import resolve_models
+
+        args = resolve_models(args)
         with application(**args) as srv:
+            components = [
+                name
+                for name, key in (
+                    ("结构 BIO", "structure_model"),
+                    ("条件 NER", "entity_model"),
+                    ("Cross-Encoder", "reranker"),
+                    ("BGE", "dense_path"),
+                )
+                if args.get(key)
+            ]
+            print("本地模型 · " + (" / ".join(components) or "未配置，使用词法检索"), flush=True)
             if srv.mode == "online":
                 print(
                     "已启用在线问答。问题、必要的上文和候选原文将发给智谱，可能产生费用。仅使用获授权的公开材料。",

@@ -14,6 +14,7 @@ from engine.graph.opening import _active, _answer, _overview, intake, remember
 from engine.graph.publishing import verify as verify_answer
 from engine.graph.state import Context, State
 from engine.retrieval.expansion import expand
+from engine.routing.intent import understand
 
 
 def publish(s, rt):
@@ -78,6 +79,7 @@ def compile_workflow():
 
     for fn in (
         intake,
+        understand,
         remember,
         partition,
         gather,
@@ -92,8 +94,9 @@ def compile_workflow():
         g.add_node(fn.__name__, wrap(fn))
     g.add_edge(START, "intake")
     g.add_conditional_edges(
-        "intake", lambda s: "verify" if s.get("status") else "remember", ["verify", "remember"]
+        "intake", lambda s: "verify" if s.get("status") else "understand", ["verify", "understand"]
     )
+    g.add_edge("understand", "remember")
     for a, b in [("remember", "partition"), ("partition", "gather")]:
         g.add_conditional_edges(a, lambda s, n=b: "verify" if s.get("status") else n, ["verify", b])
     g.add_conditional_edges(

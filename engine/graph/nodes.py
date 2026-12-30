@@ -6,6 +6,7 @@ from engine.memory.conditions import amend, axes_for
 from engine.memory.corrections import revise
 from engine.memory.scope import commit as save_evidence
 from engine.models.reader import Protocol
+from engine.routing.intent import label
 from engine.routing.history import EDIT, GRID, STICK, trusted_history
 from engine.tables.columns import prefer_text, prioritize
 from zhangheng.search import risky
@@ -21,15 +22,16 @@ def remember(s, rt):
     task.historic = trusted_history(mem, p)
     q = s["question"]
     c = patch["context"]
-    edited = bool(EDIT.search(q))
+    edited = bool(c.get("is_correction") or (label(task) == "uncertain" and EDIT.search(q)))
+    multi = label(task) == "multi" or parallel(q)
     matrix = bool(
         GRID.search(q) or (task.historic or {}).get("grid") and (edited or STICK.search(q))
     )
-    if matrix or (edited and len(q) > 15) or (parallel(q) and len(q) > 24):
+    if matrix or (edited and len(q) > 15) or (multi and len(q) > 24):
         # Preserve the user's affirmative task even when the legacy modifier parser
         # would discard the text preceding the replacement operator.
         effective = patch["effective"].partition("，按顺序核对")[0]
-        if edited or matrix or parallel(q):
+        if edited or matrix or multi:
             if "《" not in q and not risky(q) and not getattr(mem, "label", None):
                 effective = q
         if not effective or risky(effective):
@@ -37,8 +39,8 @@ def remember(s, rt):
         c.update(
             focus=effective,
             subject="",
-            article="",
-            articles=[],
+            article=c.get("article", "") if c.get("article") and c["article"] in q else "",
+            articles=[a for a in c.get("articles", []) if a in q],
             anchors=[],
             carry={},
             question_facets=[],

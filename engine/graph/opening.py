@@ -393,7 +393,27 @@ def remember(s, rt):
     m = store.journal.view
     if not m or m.sid != s["sid"]:
         raise ValueError("会话快照不可用")
+    decision = task.intent_plan
     keys = store.title_index.find(s["question"], m)
+    if decision.label == "overview" and not decision.article:
+        # Do not use an approximate title to switch files or resolve a pending choice.
+        if decision.project and not isinstance(keys, Suggestions):
+            keys = [decision.project]
+        elif (
+            keys is None
+            and not decision.project
+            and _active(m)
+            and not m.trail
+            and not m.dirty
+            and not any(ch in s["question"] for ch in "《》版第换另回前上别不")
+            and not any(
+                word in s["question"]
+                for word in ("办法", "条例", "规定", "通知", "制度", "报告", "细则", "方案")
+            )
+            and not _DOC_END.search(_key(s["question"]))
+            and len(s["question"]) <= 20
+        ):
+            keys = [_active(m)]
     if keys is not None:
         return _select(store, m, task, keys)
     q = _compact(s["question"])

@@ -9,6 +9,7 @@ from engine.graph.workflow import compile_workflow
 from engine.memory.journal import DEFAULT, Ledger
 from engine.memory.records import check_sid
 from engine.models.settings import DENSE
+from engine.routing.intent import IntentModel
 from engine.routing.router import DocumentRouter
 from engine.tables.columns import Grid
 from engine.workbench.library import DocumentLibrary
@@ -28,6 +29,7 @@ class Store:
         self.tables = Grid(idx)
         self.library = DocumentLibrary(idx)
         self.title_index = TitleIndex(idx.catalog)
+        self.intents = IntentModel(idx.dense, idx.catalog)
 
     def index(self, *args):
         return self.idx

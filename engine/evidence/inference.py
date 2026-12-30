@@ -4,6 +4,7 @@ import re
 from time import perf_counter
 
 from engine.evidence import grounding
+from engine.evidence.anchors import addresses, hints
 from engine.evidence.assignment import candidates, joint
 from engine.evidence.conditions import contradicts
 from engine.evidence.filtering import guard
@@ -14,6 +15,7 @@ from engine.memory.records import terms
 from engine.models.reader import Protocol
 from engine.retrieval.addresses import project_line
 from engine.retrieval.expansion import bundle
+from engine.routing.intent import label
 from engine.routing.history import EDIT, STICK
 from engine.tables.columns import CELL, TEXT, constrain, question_parts
 from engine.tables.rows import DATE, KEEP, normal_num, order_columns, positive, roles, uniq
@@ -51,7 +53,13 @@ def audit(task, records, grid=False):
 
 def previous(task, q):
     item = getattr(task, "historic", None)
-    if not item or not (STICK.search(q) or KEEP.search(q) or EDIT.search(q) or len(q) <= 18):
+    if not item or not (
+        label(task) in ("follow", "edit")
+        or STICK.search(q)
+        or KEEP.search(q)
+        or EDIT.search(q)
+        or len(q) <= 18
+    ):
         return ""
     prev = item["question"]
     if risky(prev):
@@ -129,7 +137,9 @@ def encode_prose(s, rt):
     audit(task, records)
     request = {"文件": s["projects"][0], "资料": {"原文": [row[2] for row in records]}}
     hint = previous(task, q)
-    if hint and ("前问" in groups or STICK.search(q) or EDIT.search(q)):
+    if hint and (
+        "前问" in groups or STICK.search(q) or EDIT.search(q) or label(task) in ("follow", "edit")
+    ):
         request["前一问题"] = hint
     n = minimum(q)
     if n > 1:
@@ -140,7 +150,19 @@ def encode_prose(s, rt):
     if any(TEXT.search(x) for x in (s["question"], q)) and not CELL.search(q):
         if parts and not EDIT.search(q):
             request.pop("前一问题", None)
-    values = invoke(task, "extract", q, request, records)
+    stage = "extract"
+    if task.index.dense is not None or task.model.ranker is not None:
+        stage = "anchor"
+        request["资料"]["原文"] = [f"{i}｜{h}" for i, (_, _, h) in enumerate(records, 1)]
+        matches = hints(q, records, task.index)
+        if matches:
+            request["定位词"] = matches
+            task.log("条件实体", f"{len(matches)} 段含匹配实体，仅供定位")
+        if c.get("is_correction"):
+            request["改口"] = "只取本轮的对象和口径"
+        if label(task) == "multi":
+            request["核验"] = "逐一对应每个并列对象和属性"
+    values = invoke(task, stage, q, request, records)
     return dict(payload=(values, needs, records), pending=[], flags={}, bound={})
 
 
@@ -151,7 +173,10 @@ def attribute(s, rt):
         if grid:
             return encode_grid(s, rt, grid)
         if (
-            parallel(s["effective"])
+            task.index.dense is not None
+            or task.model.ranker is not None
+            or label(task) in ("multi", "edit", "follow")
+            or parallel(s["effective"])
             or EDIT.search(s["question"])
             or s["context"].get("is_correction")
         ):
@@ -305,8 +330,14 @@ def verify_prose(s, rt):
     if not values:
         return
     axes = s["context"].get("question_facets") or []
-    rebuilt = propose(values, records, q)
-    parts = [(v, records) for v in rebuilt]
+    if task.extraction_mode == "anchor":
+        parts = addresses(values, records)
+        if not parts:
+            return
+        rebuilt = values
+    else:
+        rebuilt = propose(values, records, q)
+        parts = [(v, records) for v in rebuilt]
     choices = []
     if rebuilt and rebuilt != values:
         task.log("原文量词复核", "按原文复核数字、单位和并列摘录")
@@ -338,7 +369,7 @@ def validate(s, rt):
     patch = verify_grid(s, rt) if stage == "matrix" else verify_prose(s, rt)
     if patch:
         return patch
-    if not s.get("payload") or s["payload"][0] == [] and stage == "extract":
+    if not s.get("payload") or s["payload"][0] == [] and stage in ("extract", "anchor"):
         return dict(flags={0: "missing"}, pending=[], bound={})
     return dict(flags={0: "incomplete"}, pending=[0], bound={})
 
@@ -353,5 +384,11 @@ def reconcile(s, rt):
     patch = grounding.read_spans(wide, rt, True)
     if patch.get("payload"):
         patch.update(grounding.checked(dict(wide, **patch), rt, False))
+    # A repair must not silently drop a previously identified question.
+    if rt.context.task.extraction_mode == "anchor":
+        first = s.get("payload", (None,))[0]
+        expected = max(minimum(s["effective"]), len(first or ()))
+        if len(patch.get("bound", {})) < expected:
+            return dict(flags={0: "incomplete"}, pending=[], bound={})
     patch["pending"] = []
     return patch

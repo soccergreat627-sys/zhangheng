@@ -314,7 +314,7 @@ def library(
     files = source_files(source)
     cache = Cache(cache_dir)
     namespace = (
-        key_for(FORMAT, model_key(structure_model), model_key(entity_model))
+        key_for(FORMAT, "label-first-v2", model_key(structure_model), model_key(entity_model))
         if cache_dir is not None
         else None
     )
@@ -335,9 +335,13 @@ def library(
                 cache.stats["documents_reused"] += 1
             else:
                 if models is None:
+                    from training.legacy import bio_model
+
                     models = (
-                        LocalBIO(structure_model, "structure") if structure_model else None,
-                        LocalBIO(entity_model, "condition") if entity_model else None,
+                        bio_model(structure_model, "structure", LocalBIO)
+                        if structure_model
+                        else None,
+                        bio_model(entity_model, "condition", LocalBIO) if entity_model else None,
                     )
                 info, rows = _document(file, *models, raw=raw)
                 # Exclude rejected body text from the persisted structural cache.

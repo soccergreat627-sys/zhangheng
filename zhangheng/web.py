@@ -39,7 +39,7 @@ def integer(q, key, default=0):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Zhangheng/6.9.0-dev"
+    server_version = "Zhangheng/7.0.0"
     sys_version = ""
     timeout = 20
 
